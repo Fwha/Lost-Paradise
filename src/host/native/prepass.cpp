@@ -746,6 +746,17 @@ public:
         static const bool skinOn = [] { const char* e = std::getenv("LPN_PREPASS_SKIN"); return !e || *e != '0'; }();
         if (role == kSkinOpaque && !skinOn && !d.compareCopy) return decline(role, "off (LPN_PREPASS_SKIN=0)");
         if (role == kSkinHair && !d.compareCopy) return decline(role, "not yet matched (drawn into compare copies only)");
+        // The hair's normals differ on some draws: the translated pixel shader honours each input's
+        // SPI_PS_INPUT_CNTL (which VS export it reads, or a default value); this port assumes inputs
+        // 0..2 read exports 0..2. Draws routed otherwise are named here, to find out.
+        if (role == kSkinHair)
+            for (uint32_t i = 0; i < 3; ++i)
+                if ((d.psInputCntl[i] & 0x3f) != i || (d.psInputCntl[i] & 0x400)) { // another export, a default, or flat shading
+                    char why[128];
+                    std::snprintf(why, sizeof why, "PS input routing: cntl 0x%x 0x%x 0x%x",
+                                  d.psInputCntl[0], d.psInputCntl[1], d.psInputCntl[2]);
+                    return decline(role, why);
+                }
         const char* vs = skin ? (alpha ? "vs_normal_skin_n_pt.vso" : "vs_normal_skin_n.vso") :
                                (alpha ? "vs_normal_rigid_pt.vso" : "vs_normal_rigid.vso");
         if (!d.vsName || *d.vsName != vs) return decline(role, "another vertex shader");

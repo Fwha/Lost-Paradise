@@ -5682,6 +5682,7 @@ void main() {
     }
     // Its clip, viewport depth range and rasterizer state (after nativeTargets).
     void nativeFixed(const DrawRegs& r, native::Draw& nd) {
+        std::memcpy(nd.psInputCntl, &r.ctx[reg::kSpiPsInputCntl], sizeof nd.psInputCntl);
         const native::Target& first = nd.colorCount ? nd.color[0] : nd.depth;
         const uint32_t tw = first.width, th = first.height;
         const float* v = reinterpret_cast<const float*>(&r.ctx[reg::kVportXScale]);
