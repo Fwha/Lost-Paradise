@@ -1637,8 +1637,8 @@ const Variant kVariants[] = {
     {"r_p1dst[tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kPsLoadsPlant, count(kPsLoadsPlant), {0x4c, 0x178, 0, 0x704, 0x758, 0x82c, 0, 0xbcc, 0xbd4, 0}, 7, 0}, // compare: 0 px (84 draws)
     {"r_o1d2u3t_m4d[nref][sign].fxo", "#define REFLECT_MATERIAL\n", kPsLoadsStage, count(kPsLoadsStage),
      {0x38, 0x15c, 0x1e8, 0x8e8, 0x8e0, 0x9ac, 0xe3c, 0xd84, 0xd8c, 0}, 8, 0x804, false, 0x644}, // compare: within 1/255 (~1,500 draws)
-    {"r_a1x.fxo", "", kPsLoadsA1x, count(kPsLoadsA1x), {0, 0, 0, 0, 0x24}, 9, 0, true},
-    {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kPsLoadsPlantAg, count(kPsLoadsPlantAg), {0, 0xd0, 0, 0x614, 0x584, 0, 0, 0x98c, 0x994, 0}, 10, 0, true},
+    {"r_a1x.fxo", "", kPsLoadsA1x, count(kPsLoadsA1x), {0, 0, 0, 0, 0x24}, 9, 0}, // compare: at most 2/255 (~7,300 draws)
+    {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kPsLoadsPlantAg, count(kPsLoadsPlantAg), {0, 0xd0, 0, 0x614, 0x584, 0, 0, 0x98c, 0x994, 0}, 10, 0}, // compare: within 1/255 (~170 draws)
 };
 
 constexpr int kVariantCount = 27;
