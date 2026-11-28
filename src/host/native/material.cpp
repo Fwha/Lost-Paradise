@@ -1361,6 +1361,70 @@ constexpr Load kPsLoadsD2uRef[] = {
     {false, 0xfb0,  1, cPsFlags,         3},
 };
 
+constexpr Load kVsLoadsPlantAg[] = {
+    {true, 0x58, 8, cWorld, 0},
+    {true, 0x5c, 4, cWorld + 2, 0},
+    {true, 0x60, 4, cProj + 3, 0},
+    {true, 0x64, 1, cVsMisc, 2},
+    {true, 0x130, 16, cFog, 0},
+    {true, 0x134, 4, cFogDir, 0},
+    {true, 0x13c, 4, cCamera, 0},
+    {true, 0x2b0, 8, cProj, 0},
+    {true, 0x29c, 4, cProj + 2, 0},
+    {true, 0x2b4, 2, cVsMisc, 0},
+    {true, 0x2b8, 2, cUvOffset, 0},
+};
+constexpr Load kPsLoadsPlantAg[] = {
+    {false, 0x18, 8, 74, 0},
+    {false, 0x34, 1, 20, 0},
+    {false, 0xe8, 4, 22, 0},
+    {false, 0x11c, 4, 22, 0},
+    {false, 0x154, 4, 23, 0},
+    {false, 0x1ac, 4, 24, 0},
+    {false, 0x200, 4, 25, 0},
+    {false, 0x260, 4, 29, 0},
+    {false, 0x2b8, 4, 26, 0},
+    {false, 0x318, 4, 30, 0},
+    {false, 0x370, 4, 27, 0},
+    {false, 0x3d0, 4, 31, 0},
+    {false, 0x428, 4, 28, 0},
+    {false, 0x488, 4, 32, 0},
+    {false, 0x4f0, 8, 41, 0},
+    {false, 0x4f4, 1, 36, 1},
+    {false, 0x4f8, 4, 37, 0},
+    {false, 0x4fc, 1, 73, 0},
+    {false, 0x534, 8, 45, 0},
+    {false, 0x58c, 4, 34, 0},
+    {false, 0x590, 4, 43, 0},
+    {false, 0x594, 4, 40, 0},
+    {false, 0x598, 4, 39, 0},
+    {false, 0x61c, 1, 36, 0},
+    {false, 0x860, 8, 47, 0},
+    {false, 0x8b4, 1, 70, 0},
+    {false, 0x8d8, 1, 36, 2},
+    {false, 0x8dc, 1, 36, 3},
+    {false, 0x8e4, 1, 44, 2},
+    {false, 0x8fc, 1, 20, 0},
+    {false, 0x904, 4, 49, 0},
+    {false, 0x968, 2, 20, 1},
+    {false, 0x96c, 1, 50, 0},
+    {false, 0x970, 4, 51, 0},
+    {false, 0x974, 1, 50, 1},
+    {false, 0x978, 1, 50, 2},
+    {false, 0x97c, 1, 44, 3},
+    {false, 0xab8, 2, 52, 0},
+    {false, 0xb1c, 2, 52, 2},
+    {false, 0xb20, 1, 50, 3},
+    {false, 0xbe4, 4, 53, 0},
+    {false, 0xbe8, 2, 54, 0},
+    {false, 0xc40, 1, 54, 2},
+    {false, 0xcb8, 2, 55, 0},
+    {false, 0xcbc, 1, 54, 3},
+    {false, 0xd08, 1, 20, 0},
+    {false, 0xd24, 4, 56, 0},
+    {false, 0xd8c, 1, 20, 3},
+};
+
 constexpr Load kVsLoadsPlant[] = {
     {true, 0x58, 8, cWorld, 0},
     {true, 0x5c, 4, cWorld + 2, 0},
@@ -1574,10 +1638,11 @@ const Variant kVariants[] = {
     {"r_o1d2u3t_m4d[nref][sign].fxo", "#define REFLECT_MATERIAL\n", kPsLoadsStage, count(kPsLoadsStage),
      {0x38, 0x15c, 0x1e8, 0x8e8, 0x8e0, 0x9ac, 0xe3c, 0xd84, 0xd8c, 0}, 8, 0x804, false, 0x644}, // compare: within 1/255 (~1,500 draws)
     {"r_a1x.fxo", "", kPsLoadsA1x, count(kPsLoadsA1x), {0, 0, 0, 0, 0x24}, 9, 0, true},
+    {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kPsLoadsPlantAg, count(kPsLoadsPlantAg), {0, 0xd0, 0, 0x614, 0x584, 0, 0, 0x98c, 0x994, 0}, 10, 0, true},
 };
 
-constexpr int kVariantCount = 26;
-constexpr VertexShaderInfo kVertexShaders[10] = {
+constexpr int kVariantCount = 27;
+constexpr VertexShaderInfo kVertexShaders[11] = {
     {"r_b1dst_a(vr)2d.fxo", "", kVsLoads, count(kVsLoads), {3, 4, 4, 4, 2, 2, 4}, 7},
     {"r_b1dst.fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsSimple, count(kVsLoadsSimple), {3, 3, 4, 4, 2, 4, 0}, 6},
     {"r_b1dst[ref].fxo", "#define SIMPLE_MATERIAL\n#define REFLECT_MATERIAL\n", kVsLoadsRefSt, count(kVsLoadsRefSt), {3, 3, 4, 4, 2, 4, 0}, 6},
@@ -1588,6 +1653,7 @@ constexpr VertexShaderInfo kVertexShaders[10] = {
     {"r_o1dst[tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsPlant, count(kVsLoadsPlant), {3, 1, 4, 4, 4, 2, 4}, 7},
     {"r_o1d2s3t_m4d[ref].fxo", "", kVsLoadsStage, count(kVsLoadsStage), {3, 3, 4, 4, 2, 2, 2, 2, 4}, 9},
     {"r_a1x.fxo", "", kVsLoadsA1x, count(kVsLoadsA1x), {3, 4, 2}, 3},
+    {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsPlantAg, count(kVsLoadsPlantAg), {3, 1, 4, 4, 2, 4}, 6},
 };
 
 constexpr const char* kHeader = R"(#version 450
@@ -3096,6 +3162,290 @@ std::string plantFragmentSource() {
     return shared.substr(0, shared.find("void main()")) + kFsPlantMain;
 }
 
+// Diffuse plant: VS 0x53c5f3a00, PS 0x53c5f3e00. Keep the established
+// plant source untouched; only this copy drops the tangent and moves world
+// position to parameter 6. Pixel arithmetic follows the translated program.
+std::string plantAgVertexSource() {
+    std::string source = plantVertexSource();
+    const auto replace = [&](const char* from, const char* to) {
+        source.replace(source.find(from), std::strlen(from), to);
+    };
+    replace("n = fetch(2u), t = fetch(3u), col = fetch(4u), b = fetch(6u)",
+            "n = fetch(2u), col = fetch(3u), b = fetch(5u)");
+    replace("vec3 tangent = vec3(mac(k, t.x, -1.0), mac(k, t.y, -1.0), mac(k, t.z, -1.0));", "");
+    replace("cf(13).xy + fetch(5u).xy", "cf(13).xy + fetch(4u).xy");
+    replace("p6 = vec4(dot3(W[0], tangent), dot3(W[1], tangent), dot3(W[2], tangent), mac(k, t.w, -1.0));",
+            "p6 = vec4(world, 0.0);");
+    replace("p7 = vec4(world, 0.0);", "p7 = vec4(0.0);");
+    return source;
+}
+
+constexpr const char* kFsPlantAgMain = R"(
+float F(uint x) { return uintBitsToFloat(x); }
+void main() { uint exec_hi = 0u; uint exec_lo = 0u; uint m0 = 0u; uint s0 = 0u; uint s1 = 0u; uint s10 = 0u;
+uint s11 = 0u; uint s12 = 0u; uint s13 = 0u; uint s14 = 0u; uint s15 = 0u; uint s16 = 0u; uint s17 = 0u; uint s18 = 0u;
+uint s19 = 0u; uint s2 = 0u; uint s20 = 0u; uint s21 = 0u; uint s22 = 0u; uint s23 = 0u; uint s24 = 0u; uint s25 = 0u;
+uint s26 = 0u; uint s27 = 0u; uint s28 = 0u; uint s29 = 0u; uint s3 = 0u; uint s30 = 0u; uint s31 = 0u; uint s32 = 0u;
+uint s33 = 0u; uint s34 = 0u; uint s35 = 0u; uint s36 = 0u; uint s37 = 0u; uint s38 = 0u; uint s39 = 0u; uint s4 = 0u;
+uint s40 = 0u; uint s41 = 0u; uint s42 = 0u; uint s43 = 0u; uint s44 = 0u; uint s45 = 0u; uint s46 = 0u; uint s47 = 0u;
+uint s48 = 0u; uint s49 = 0u; uint s5 = 0u; uint s50 = 0u; uint s51 = 0u; uint s52 = 0u; uint s53 = 0u; uint s54 = 0u;
+uint s55 = 0u; uint s56 = 0u; uint s57 = 0u; uint s58 = 0u; uint s59 = 0u; uint s6 = 0u; uint s60 = 0u; uint s61 = 0u;
+uint s62 = 0u; uint s63 = 0u; uint s64 = 0u; uint s65 = 0u; uint s66 = 0u; uint s67 = 0u; uint s7 = 0u; uint s8 = 0u;
+uint s9 = 0u; float v0 = 0.0; float v1 = 0.0; float v10 = 0.0; float v106 = 0.0; float v11 = 0.0; float v12 = 0.0;
+float v13 = 0.0; float v14 = 0.0; float v15 = 0.0; float v16 = 0.0; float v17 = 0.0; float v18 = 0.0; float v19 = 0.0;
+float v2 = 0.0; float v20 = 0.0; float v21 = 0.0; float v22 = 0.0; float v23 = 0.0; float v24 = 0.0; float v25 = 0.0;
+float v26 = 0.0; float v27 = 0.0; float v28 = 0.0; float v29 = 0.0; float v3 = 0.0; float v30 = 0.0; float v31 = 0.0;
+float v32 = 0.0; float v33 = 0.0; float v34 = 0.0; float v35 = 0.0; float v4 = 0.0; float v5 = 0.0; float v6 = 0.0;
+float v7 = 0.0; float v8 = 0.0; float v9 = 0.0; uint vcc_hi = 0u; uint vcc_lo = 0u; bool scc = false;
+uint pc = 0x00000000u; exec_lo = 1u; v2 = gl_FragCoord.x; v3 = gl_FragCoord.y; v4 = gl_FragCoord.w;
+{
+pc = 0x00000000u;
+}
+if (pc == 0x00000000u) {
+vcc_hi = 0x000001cau; m0 = s14; s16 = cb.c[74][0]; s17 = cb.c[74][1]; s18 = cb.c[74][2]; s19 = cb.c[74][3];
+s20 = cb.c[75][0]; s21 = cb.c[75][1]; s22 = cb.c[75][2]; s23 = cb.c[75][3];
+{ uint lo_ = exec_lo; uint hi_ = exec_hi; s14 = lo_; s15 = hi_; }
+{ uint lo_ = exec_lo; uint hi_ = exec_hi; exec_lo = lo_; exec_hi = hi_; } v21 = a6[0]; s62 = cb.c[20][0];
+v10 = (v21 - F(s20)); v20 = a6[1]; v7 = a3[0]; v12 = (v10 * v10); v8 = (v20 - F(s21)); v19 = a6[2]; v11 = (v7 * v7);
+v6 = a3[1]; s60 = s62 & 8u; scc = s60 != 0u; v9 = (v19 - F(s22)); v5 = a3[2]; scc = s60 != 0u; v12 = (v8 * v8 + v12);
+v11 = (v6 * v6 + v11); { uint lo_ = scc ? exec_lo : 0u; uint hi_ = scc ? exec_hi : 0u; s32 = lo_; s33 = hi_; }
+v12 = (v9 * v9 + v12); v11 = (v5 * v5 + v11); v12 = (inversesqrt(v12)); v11 = (inversesqrt(v11));
+{ uint lo_ = s32; uint hi_ = s33; vcc_lo = lo_; vcc_hi = hi_; } v15 = (v12 * v10); v16 = (v12 * v8); v13 = (v12 * v9);
+v17 = (v7 * v11); v18 = (v6 * v11); v14 = (v5 * v11); v11 = (F(s18) * v2); v12 = (F(s19) * v3); v9 = (F(0x3f800000u));
+v10 = (F(0x3f800000u)); pc = ((vcc_lo & 1u) == 0u) ? 0x000000d8u : 0x000000c4u;
+}
+if (pc == 0x000000c4u) {
+{
+vec2 uv_ = vec2(v11, v12); uv_ *= sc(1); { vec4 t_ = vec4(texture(tex[1], uv_)); v9 = t_[0]; v10 = t_[1];
+}
+}
+pc = 0x000000d8u;
+}
+if (pc == 0x000000d8u) {
+{ uint lo_ = exec_lo & s32; uint hi_ = exec_hi & s33; vcc_lo = lo_; vcc_hi = hi_; } scc = (vcc_lo | vcc_hi) != 0u;
+pc = ((vcc_lo & 1u) == 0u) ? 0x0000010cu : 0x000000e0u;
+}
+if (pc == 0x000000e0u) {
+s16 = cb.c[22][0]; s17 = cb.c[22][1]; s18 = cb.c[22][2]; s19 = cb.c[22][3]; v5 = (F(s17)); v6 = (F(s19));
+v9 = (F(s16) * v9 + v5); v10 = (v10 * F(s18) + v6); pc = 0x0000010cu;
+}
+if (pc == 0x0000010cu) {
+{ uint lo_ = exec_lo & s32; uint hi_ = exec_hi & s33; vcc_lo = lo_; vcc_hi = hi_; } scc = (vcc_lo | vcc_hi) != 0u;
+pc = ((vcc_lo & 1u) == 0u) ? 0x00000140u : 0x00000114u;
+}
+if (pc == 0x00000114u) {
+s16 = cb.c[22][0]; s17 = cb.c[22][1]; s18 = cb.c[22][2]; s19 = cb.c[22][3]; v5 = (F(s17)); v6 = (F(s19));
+v9 = (F(s16) * v9 + v5); v10 = (v10 * F(s18) + v6); pc = 0x00000140u;
+}
+if (pc == 0x00000140u) {
+v7 = (v9 * v10); { uint lo_ = exec_lo & s32; uint hi_ = exec_hi & s33; vcc_lo = lo_; vcc_hi = hi_; }
+scc = (vcc_lo | vcc_hi) != 0u; s16 = cb.c[23][0]; s17 = cb.c[23][1]; s18 = cb.c[23][2]; s19 = cb.c[23][3];
+v5 = (1.0 - F(s16)); v6 = (1.0 - F(s17)); v8 = (1.0 - F(s18)); v5 = (v5 * v7 + F(s16)); v6 = (v6 * v7 + F(s17));
+v7 = (v8 * v7 + F(s18)); v25 = (v5); v23 = (v6); v9 = (v7);
+{ uint lo_ = vcc_lo; uint hi_ = vcc_hi; vcc_lo = lo_; vcc_hi = hi_; }
+pc = ((vcc_lo & 1u) == 0u) ? 0x000001e0u : 0x000001a4u;
+}
+if (pc == 0x000001a4u) {
+s16 = cb.c[24][0]; s17 = cb.c[24][1]; s18 = cb.c[24][2]; s19 = cb.c[24][3]; v8 = (F(s19)); v22 = (F(s17));
+v8 = (F(s18) + v8); v23 = (v5 * F(s16) + v22); v9 = (v6 * F(s16) + v22); v22 = (F(s16) * v7 + v22); v25 = (v8 * v23);
+v23 = (v8 * v9); v9 = (v8 * v22); pc = 0x000001e0u;
+}
+if (pc == 0x000001e0u) {
+v26 = 0.0; v24 = 0.0; v22 = 0.0;
+for (int i = 0; i < 4; ++i) {
+    if ((s62 & (0x10000u << uint(i))) == 0u) continue;
+    vec4 pp = cf(25 + i), lc = cf(29 + i);
+    float dx = v21 - pp.x, dy = v20 - pp.y, dz = v19 - pp.z;
+    float dd = dx * dx, nd = v17 * dx;
+    dd = dy * dy + dd; nd = v18 * dy + nd;
+    dd = dz * dz + dd;
+    float invd = inversesqrt(dd);
+    nd = dz * v14 + nd;
+    float weight = clamp((-invd) * nd, 0.0, 1.0);
+    if (weight > 0.0) {
+        float o = sqrt(dd); o = o - lc.w; o = max(F(0u), o);
+        float att = pp.w * o; att = att * o + 1.0; att = 1.0 / att;
+        att = clamp(F(0x3f808102u) * att + F(0xbb810205u), 0.0, 1.0);
+        weight = weight * att;
+        if (i == 0) { v26 = lc.x * weight; v24 = lc.y * weight; v22 = lc.z * weight; }
+        else { v26 = lc.x * weight + v26; v24 = lc.y * weight + v24; v22 = lc.z * weight + v22; }
+    }
+}
+pc = 0x000004ccu;
+}
+if (pc == 0x000004ccu) {
+v30 = a5[0]; s24 = cb.c[41][0]; s25 = cb.c[41][1]; s26 = cb.c[41][2]; s27 = cb.c[41][3]; s28 = cb.c[42][0];
+s29 = cb.c[42][1]; s30 = cb.c[42][2]; s31 = cb.c[42][3]; s61 = cb.c[36][1]; s56 = cb.c[37][0]; s57 = cb.c[37][1];
+s58 = cb.c[37][2]; s59 = cb.c[37][3]; s63 = cb.c[73][0]; vcc_hi = 0x3e19999au; v8 = (F(s24) * v17);
+v27 = (F(s25) * v18 + v8); v27 = (F(s26) * v14 + v27); v8 = (max(F(0u), (-v27))); v8 = (min(1.0, v8));
+v28 = (F(s28) * v17); v28 = (F(s29) * v18 + v28); v28 = (F(s30) * v14 + v28); s24 = cb.c[45][0]; s25 = cb.c[45][1];
+s26 = cb.c[45][2]; s27 = cb.c[45][3]; s28 = cb.c[46][0]; s29 = cb.c[46][1]; s30 = cb.c[46][2]; s31 = cb.c[46][3];
+v28 = (max(F(0u), (-v28))); v29 = (F(s24) * v5); v5 = (F(s25) * v6); v6 = (F(s26) * v7); v7 = (F(s28) * v10);
+v34 = (v29 * v8); v28 = (min(1.0, v28)); v34 = (v28 * v7 + v34); v27 = clamp(max(F(0u), v27), 0.0, 1.0);
+v31 = (v5 * v8); v5 = a0[0]; v29 = (v6 * v8); v6 = a0[1];
+{
+vec2 uv_ = vec2(v5, v6); uv_ *= sc(4); { vec4 t_ = vec4(texture(tex[4], uv_)); v5 = t_[0]; v6 = t_[1]; v7 = t_[2];
+v8 = t_[3];
+}
+}
+s40 = cb.c[34][0]; s41 = cb.c[34][1]; s42 = cb.c[34][2]; s43 = cb.c[34][3]; s48 = cb.c[43][0]; s49 = cb.c[43][1];
+s50 = cb.c[43][2]; s51 = cb.c[43][3]; s44 = cb.c[40][0]; s45 = cb.c[40][1]; s46 = cb.c[40][2]; s47 = cb.c[40][3];
+s16 = cb.c[39][0]; s17 = cb.c[39][1]; s18 = cb.c[39][2]; s19 = cb.c[39][3]; vcc_lo = 0xbdbc49cau; v32 = (F(s48));
+v33 = (F(s61) * v32); s23 = s62 & 4u; scc = s23 != 0u; v35 = (v5 * v5); v5 = (v33 * v35 + F(s44)); v33 = (F(s16) * v35);
+v32 = (v6 * v6); v6 = (F(s40)); v35 = (F(s56) * v6); v6 = (v35 * v34 + v5); v5 = (v30 * v35); v30 = (v7 * v7);
+v7 = (F(s63)); v7 = (F(s24) * v7); v6 = (v27 * v7 + v6); v7 = a1[0]; v34 = (v7 * v6); v6 = a4[0]; v6 = (v6 + v26);
+v26 = (1.0 / F(s18)); v35 = (v5 * v6);
+{
+vec2 uv_ = vec2(v11, v12); uv_ *= sc(3); { vec4 t_ = vec4(texture(tex[3], uv_)); v5 = t_[0]; v6 = t_[1]; v7 = t_[2];
+}
+}
+s4 = cb.c[36][0]; v11 = (1.0 - F(s4)); v5 = (v5 * v26); v35 = (v5 * v10 + v35); v5 = (v25 * v35); v25 = (v6 * v26);
+v6 = (v11 * v10 + F(s4)); v34 = (v6 * v5 + v34); v12 = ((v33 * v34) * 2.0); v11 = (F(s25));
+v5 = (F(vcc_hi) * v12 + 0.5); v33 = (F(s63) * v11); v5 = (v12 * v5 + F(0x3d75c290u)); v7 = (v7 * v26); v11 = (1.0 / v5);
+v5 = (F(0x3e19999au)); v26 = (v5 * v12 + F(0x3d4ccccdu)); v12 = (v26 * v12 + F(0x3b83126fu)); v26 = (F(s29) * v10);
+v34 = (v26 * v28 + v31); v26 = (F(s49)); v31 = (F(s41)); v26 = (F(s61) * v26); v31 = (F(s57) * v31);
+v35 = (v26 * v32 + F(s45)); v35 = (v34 * v31 + v35); v35 = (v27 * v33 + v35); v33 = a1[1]; v26 = (F(s16) * v32);
+v32 = (v33 * v35); v33 = a5[1]; v31 = (v33 * v31); v33 = a4[1]; v24 = (v33 + v24); v24 = (v31 * v24);
+v24 = (v25 * v10 + v24); v23 = (v23 * v24); v32 = (v6 * v23 + v32); v23 = ((v26 * v32) * 2.0);
+v24 = (F(vcc_hi) * v23 + 0.5); v25 = (v23 * v24 + F(0x3d75c290u)); v24 = (v5 * v23 + F(0x3d4ccccdu));
+v26 = (v24 * v23 + F(0x3b83126fu)); v25 = (1.0 / v25); v23 = (F(s50)); v23 = (F(s61) * v23); v24 = (v23 * v30 + F(s46));
+v23 = (F(s16) * v30); v11 = (v11 * v12); v12 = (v25 * v26); v26 = a1[2]; v25 = (F(s30) * v10); v29 = (v28 * v25 + v29);
+v25 = (F(s26)); v28 = (F(s63) * v25); v25 = (F(s42)); v25 = (F(s58) * v25); v24 = (v29 * v25 + v24);
+v24 = (v27 * v28 + v24); v24 = (v26 * v24); v26 = a5[2]; v25 = (v26 * v25); v26 = a4[2]; v22 = (v26 + v22);
+v22 = (v25 * v22); v22 = (v7 * v10 + v22); v7 = (v9 * v22); v24 = (v6 * v7 + v24); v23 = ((v23 * v24) * 2.0);
+v22 = (F(0x3fb0852eu)); v6 = clamp(v22 * v11 + F(vcc_lo), 0.0, 1.0); v11 = clamp(v22 * v12 + F(vcc_lo), 0.0, 1.0);
+v0 = (F(vcc_hi) * v23 + 0.5); v0 = (v23 * v0 + F(0x3d75c290u)); v12 = (1.0 / v0); v0 = (sqrt(v6)); v7 = a2[0];
+v6 = (sqrt(v11)); v9 = a2[1]; v10 = a2[2]; v1 = (v5 * v23 + F(0x3d4ccccdu)); v1 = (v1 * v23 + F(0x3b83126fu));
+v1 = (v12 * v1); v1 = clamp(v22 * v1 + F(vcc_lo), 0.0, 1.0); vcc_lo = s62 & 0x00400000u; scc = vcc_lo != 0u;
+scc = vcc_lo != 0u; vcc_lo = ((exec_lo & 1u) != 0u && (s23 != 0u)) ? 1u : 0u; vcc_hi = 0u; v1 = (sqrt(v1));
+v5 = (v7 + v0); v7 = (v9 + v6); v9 = (v10 + v1); v5 = (vcc_lo & 1u) != 0u ? v5 : v0; v7 = (vcc_lo & 1u) != 0u ? v7 : v6;
+v9 = (vcc_lo & 1u) != 0u ? v9 : v1; vcc_hi = scc ? 0u : 1u; scc = s23 != 0u; vcc_lo = scc ? 1u : 0u;
+vcc_lo = vcc_hi | vcc_lo; scc = vcc_lo != 0u; v10 = (F(0u)); pc = (scc) ? 0x000008acu : 0x00000844u;
+}
+if (pc == 0x00000844u) {
+v5 = (F(s20) - v21); v5 = (v5 * v5); v7 = (F(s21) - v20); v5 = (v7 * v7 + v5); v7 = (F(s22) - v19); s16 = cb.c[47][0];
+s17 = cb.c[47][1]; s18 = cb.c[47][2]; s19 = cb.c[47][3]; s20 = cb.c[48][0]; s21 = cb.c[48][1]; s22 = cb.c[48][2];
+s23 = cb.c[48][3]; v5 = (v7 * v7 + v5); v5 = (sqrt(v5)); v10 = (F(s23)); v10 = clamp(F(s22) * v5 + v10, 0.0, 1.0);
+v5 = (F(s16) * v10 + v0); v7 = (F(s17) * v10 + v6); v9 = (F(s18) * v10 + v1); v5 = (v10 * (-v0) + v5);
+v7 = (v10 * (-v6) + v7); v9 = (v10 * (-v1) + v9); pc = 0x000008acu;
+}
+if (pc == 0x000008acu) {
+s4 = cb.c[70][0]; vcc_lo = ((exec_lo & 1u) != 0u && (F(s4) > v8)) ? 1u : 0u; vcc_hi = 0u;
+{ uint lo_ = s14 & ~vcc_lo; uint hi_ = s15 & ~vcc_hi; s14 = lo_; s15 = hi_; } scc = (s14 | s15) != 0u;
+pc = (!scc) ? 0x00000dd0u : 0x000008c8u;
+}
+if (pc == 0x000008c8u) {
+{ uint lo_ = s14; uint hi_ = s15; exec_lo = lo_; exec_hi = hi_; } s20 = cb.c[36][2]; s24 = cb.c[36][3];
+s22 = cb.c[44][2]; scc = s60 != 0u; v0 = (F(s20)); v0 = (F(s24) * v0); s16 = cb.c[20][0]; v0 = (F(s22) * v0);
+s4 = cb.c[49][0]; s5 = cb.c[49][1]; s6 = cb.c[49][2]; s7 = cb.c[49][3];
+{ uint lo_ = scc ? exec_lo : 0u; uint hi_ = scc ? exec_hi : 0u; vcc_lo = lo_; vcc_hi = hi_; } v8 = (v0 * v8);
+v11 = (F(s7) * v8); v6 = (F(s4) * v5); v1 = (F(s5) * v7); v0 = (F(s6) * v9); v12 = (vcc_lo & 1u) != 0u ? v8 : v11;
+v11 = (vcc_lo & 1u) != 0u ? v5 : v6; v19 = (vcc_lo & 1u) != 0u ? v7 : v1; v20 = (vcc_lo & 1u) != 0u ? v9 : v0;
+vcc_lo = s16 & 0x02000000u; scc = vcc_lo != 0u; scc = vcc_lo != 0u; v0 = (F(0u));
+{ uint lo_ = scc ? exec_lo : 0u; uint hi_ = scc ? exec_hi : 0u; vcc_lo = lo_; vcc_hi = hi_; }
+pc = ((vcc_lo & 1u) != 0u) ? 0x00000cfcu : 0x0000094cu;
+}
+if (pc == 0x0000094cu) {
+v22 = (F(0u)); s40 = cb.c[20][1]; s41 = cb.c[20][2]; s42 = cb.c[50][0]; s32 = cb.c[51][0]; s33 = cb.c[51][1];
+s34 = cb.c[51][2]; s35 = cb.c[51][3]; s43 = cb.c[50][1]; s44 = cb.c[50][2]; s36 = cb.c[44][3]; v8 = (F(s40) * v2);
+v9 = (F(s41) * v3);
+{
+vec2 uv_ = vec2(v8, v9); uv_ *= sc(7); { vec4 t_ = vec4(texture(tex[7], uv_)); v7 = t_[0];
+}
+}
+{
+vec2 uv_ = vec2(v8, v9); uv_ *= sc(8); { vec4 t_ = vec4(texture(tex[8], uv_)); v0 = t_[0]; v1 = t_[1]; v2 = t_[2];
+}
+}
+v3 = (F(s32)); v6 = (F(s34) - v3); v21 = (F(s32)); v5 = (F(s33)); v6 = (1.0 / v6); v5 = (F(s32) - v5); v5 = (1.0 / v5);
+vcc_lo = s36 & 4u; scc = vcc_lo != 0u; v7 = (F(s42) + v7); v7 = (1.0 / v7); v21 = (F(s43) * v7 + (-v21));
+v25 = clamp((-v21) * v6 + 1.0, 0.0, 1.0); v24 = ((-F(s43)) * v7); v7 = (F(s44) * v25); v23 = ((-v24) * v5);
+v28 = (2.0 * v1 + -1.0); v1 = (max(F(s35), v7)); v31 = (2.0 * v0 + -1.0); v23 = clamp((-F(s33)) * v5 + v23, 0.0, 1.0);
+v30 = (v23 * v1); v27 = (F(s40) * v31); v26 = (F(s41) * (-v28)); v0 = (v27 * v30 + v8); v1 = (v26 * v30 + v9);
+{
+vec2 uv_ = vec2(v0, v1); uv_ *= sc(8); { vec4 t_ = vec4(texture(tex[8], uv_)); v5 = t_[0]; v6 = t_[1]; v7 = t_[2];
+}
+}
+v0 = ((-v27) * v30 + v8); v1 = ((-v26) * v30 + v9); v29 = (2.0 * v2 + -1.0);
+{
+vec2 uv_ = vec2(v0, v1); uv_ *= sc(8); { vec4 t_ = vec4(texture(tex[8], uv_)); v0 = t_[0]; v1 = t_[1]; v2 = t_[2];
+}
+}
+v30 = (v31 + v28); v30 = (v30 + v29); v6 = (v6 * v28); v32 = ((v5 * v31) * 2.0); v5 = (v7 * v29);
+v32 = (2.0 * v6 + v32); v1 = (v1 * v28); v0 = ((v0 * v31) * 2.0); v2 = (v2 * v29); v0 = (2.0 * v1 + v0);
+v32 = (2.0 * v5 + v32); v0 = (2.0 * v2 + v0); v2 = (v32 - v30); v5 = (v0 - v30);
+pc = (!scc) ? 0x00000afcu : 0x00000aa0u;
+}
+if (pc == 0x00000aa0u) {
+v0 = (0.5 * v5 + 0.5); v0 = ((v2 * v0 + v0) * 0.5); s0 = cb.c[52][0]; s1 = cb.c[52][1]; v1 = (v0 * v0 + F(0x3b808081u));
+v6 = ((-F(s1)) * v23 + 1.0); vcc_lo = ((exec_lo & 1u) != 0u && (v1 >= v6)) ? 1u : 0u; vcc_hi = 0u;
+v6 = (vcc_lo & 1u) != 0u ? F(0x3f800000u) : F(0u); v1 = (1.0 - F(s0)); v6 = clamp(v0 * v0 + v6, 0.0, 1.0);
+v0 = (v1 * v6 + F(s0)); v22 = ((-v23) * v0 + v23); pc = 0x00000afcu;
+}
+if (pc == 0x00000afcu) {
+v0 = (F(0u)); vcc_lo = s36 & 8u; scc = vcc_lo != 0u; pc = (!scc) ? 0x00000bc8u : 0x00000b08u;
+}
+if (pc == 0x00000b08u) {
+v6 = (2.0 * v24); s8 = cb.c[52][2]; s9 = cb.c[52][3]; s10 = cb.c[50][3]; v0 = (F(s8) * v25); v0 = (max(F(s35), v0));
+v25 = (v23 * v0); v0 = (v27 * v25 + v8); v1 = (v26 * v25 + v9);
+{
+vec2 uv_ = vec2(v0, v1); uv_ *= sc(7); { vec4 t_ = vec4(texture(tex[7], uv_)); v7 = t_[0];
+}
+}
+v0 = ((-v27) * v25 + v8); v1 = ((-v26) * v25 + v9);
+{
+vec2 uv_ = vec2(v0, v1); uv_ *= sc(7); { vec4 t_ = vec4(texture(tex[7], uv_)); v8 = t_[0];
+}
+}
+v1 = ((-F(s10)) * v23 + 1.0); v0 = (1.0 - F(s9)); v7 = (F(s42) + v7); v7 = (1.0 / v7); v6 = (F(s43) * v7 + v6);
+v7 = (F(s42) + v8); v7 = (1.0 / v7); v6 = (F(s43) * v7 + v6); v6 = (-0.5 * v6 + 1.0); v7 = (F(0x3b808081u) + v6);
+vcc_lo = ((exec_lo & 1u) != 0u && (v7 >= v1)) ? 1u : 0u; vcc_hi = 0u; v1 = (vcc_lo & 1u) != 0u ? F(0x3f800000u) : F(0u);
+v1 = clamp(v1 + v6, 0.0, 1.0); v0 = (v0 * v1 + F(s9)); v0 = ((-v23) * v0 + v23); pc = 0x00000bc8u;
+}
+if (pc == 0x00000bc8u) {
+v1 = (F(0u)); vcc_lo = s36 & 2u; scc = vcc_lo != 0u; pc = (!scc) ? 0x00000ca8u : 0x00000bd4u;
+}
+if (pc == 0x00000bd4u) {
+v6 = (v17 * v15); v6 = (v16 * v18 + v6); s0 = cb.c[53][0]; s1 = cb.c[53][1]; s2 = cb.c[53][2]; s3 = cb.c[53][3];
+s8 = cb.c[54][0]; s9 = cb.c[54][1]; v6 = (v13 * v14 + v6); v1 = (F(s0)); v1 = (F(0xba83126fu) + v1);
+v1 = (min(F(s1), v1)); v7 = (F(s0) - v1); v7 = (1.0 / v7); v15 = ((-v24) * v7); v8 = (F(s2));
+v15 = clamp(v1 * (-v7) + v15, 0.0, 1.0); v7 = (F(s9) - v8); v7 = (v15 * v7 + F(s2)); v6 = (max(F(0u), (-v6)));
+v7 = (v23 * v7 + F(0x3b808081u)); v8 = (min(1.0, v6)); s4 = cb.c[54][2]; v6 = (1.0 / v7); v8 = (F(0x3b808081u) + v8);
+v7 = (F(s3)); v6 = clamp(v6 * v8, 0.0, 1.0); v8 = (1.0 - F(s8)); v9 = (F(s4) - v7); v7 = (v8 * v6);
+v1 = (v9 * v15 + F(s3)); v2 = ((-v2) * v5 + 1.0); v5 = clamp(v7 * v6 + F(s8), 0.0, 1.0);
+vcc_lo = ((exec_lo & 1u) != 0u && (v2 >= v1)) ? 1u : 0u; vcc_hi = 0u; v23 = (v5 * (-v23) + v23);
+v5 = (vcc_lo & 1u) != 0u ? F(0x3f800000u) : F(0u); v5 = (v5 * v23);
+vcc_lo = ((exec_lo & 1u) != 0u && (F(0u) < v1)) ? 1u : 0u; vcc_hi = 0u; v1 = (vcc_lo & 1u) != 0u ? v5 : v23;
+pc = 0x00000ca8u;
+}
+if (pc == 0x00000ca8u) {
+v0 = (max(max(v0, v1), v22)); s4 = cb.c[55][0]; s5 = cb.c[55][1]; s0 = cb.c[54][3]; v1 = (F(s4) - v3); v1 = (1.0 / v1);
+v1 = clamp((-v21) * v1 + 1.0, 0.0, 1.0); v2 = (1.0 - F(s5)); v1 = (max(v2, v1)); v0 = (v1 * v0);
+v0 = (v0 * (-v10) + v0); vcc_lo = ((exec_lo & 1u) != 0u && (F(s0) <= v0)) ? 1u : 0u; vcc_hi = 0u;
+v1 = (vcc_lo & 1u) != 0u ? F(0x3f800000u) : F(0u); v0 = (v1 * v0); pc = 0x00000cfcu;
+}
+if (pc == 0x00000cfcu) {
+v1 = (v12); s0 = cb.c[20][0]; vcc_lo = s0 & 0x00800000u; scc = vcc_lo != 0u; pc = (!scc) ? 0x00000d74u : 0x00000d1cu;
+}
+if (pc == 0x00000d1cu) {
+s0 = cb.c[56][0]; s1 = cb.c[56][1]; s2 = cb.c[56][2]; s3 = cb.c[56][3]; v2 = (F(s0)); v3 = (F(s1)); v1 = (F(s2));
+v11 = (F(s3) * v11 + v2); v19 = (F(s3) * v19 + v3); v20 = (F(s3) * v20 + v1); v5 = (F(s3)); v0 = (F(s3) * v0);
+v1 = (F(s3) * v12); v11 = ((-F(s0)) * v5 + v11); v19 = ((-F(s1)) * v5 + v19); v20 = ((-F(s2)) * v5 + v20);
+pc = 0x00000d74u;
+}
+if (pc == 0x00000d74u) {
+float alpha0 = (cb.c[20].w & 1u) != 0u ? clamp(F(0x3a4d9a68u) * v4, 0.0, 1.0) : v12; if ((s14 & 1u) == 0u) discard;
+o1 = swz(half4(vec4(v0, 0.0, 0.0, v1)), cb.c[69].y); o0 = swz(half4(vec4(v11, v19, v20, alpha0)), cb.c[69].x); return;
+}
+if (pc == 0x00000dd0u) discard;
+}
+)";
+
+std::string plantAgFragmentSource() {
+    const std::string shared = kFs;
+    return shared.substr(0, shared.find("void main()")) + kFsPlantAgMain;
+}
+
 // Four-layer stage: VS 0x53c55ef00, PS 0x53c569d00. Isolated source copies
 // retain every previous variant verbatim. VS operations remain precise; PS
 // multiply-adds retain the translator's contraction opportunities and sample order.
@@ -3719,7 +4069,7 @@ public:
             bool plain = v->components >= kUsed[i];
             for (uint32_t k = 0; k < kUsed[i]; ++k) plain = plain && ((v->dstSel >> (3 * k)) & 7) == 4 + k;
             VertexBuffer decoded = *v;
-            if (var.vs == 7 && i == 1 && (v->nfmt == 4 || v->nfmt == 5)) decoded.nfmt = 7;
+            if ((var.vs == 7 || var.vs == 10) && i == 1 && (v->nfmt == 4 || v->nfmt == 5)) decoded.nfmt = 7;
             if (!decodable(decoded) || !plain) {
                 char why[112];
                 std::snprintf(why, sizeof why, "vertex input %d format dfmt %u nfmt %u stride %u sel 0x%x components %u", i, v->dfmt,
@@ -3729,12 +4079,12 @@ public:
             const uint32_t at = i < 7 ? cFetch + i : cStageFetch + i - 7;
             c[at][0] = (v->data.byteOffset + v->offset) / 4, c[at][1] = v->stride / 4;
             c[at][2] = v->dfmt | v->nfmt << 4;
-            if (var.vs == 7 || var.vs == 8) c[at][2] |= v->components << 8;
+            if (var.vs == 7 || var.vs == 8 || var.vs == 10) c[at][2] |= v->components << 8;
         }
         if (slot[0]->nfmt != 7 || (slot[0]->dfmt != 13 && slot[0]->dfmt != 14 && slot[0]->dfmt != 12))
             return decline(role, "a position format it does not read exactly");
         VkDescriptorBufferInfo wind{};
-        if (var.vs == 7) {
+        if (var.vs == 7 || var.vs == 10) {
             const VertexBuffer* v = nullptr;
             for (const VertexBuffer& b : d.vertex)
                 if (b.slot < 0 && b.pc == 0x50) v = &b;
@@ -4054,10 +4404,10 @@ private:
         const Variant& var = kVariants[role - 1];
         const std::string header = kHeader;
         const std::string vsDefs = kVertexShaders[var.vs].defines;
-        const VkShaderModule vsm = gpu.shader(header + vsDefs + (var.vs == 9 ? a1xVertexSource() : var.vs == 8 ? stageVertexSource() : var.vs == 7 ? plantVertexSource() : var.vs == 6 ? d2uRefVertexSource() : std::string(kVs)), Gpu::Stage::Vertex);
+        const VkShaderModule vsm = gpu.shader(header + vsDefs + (var.vs == 10 ? plantAgVertexSource() : var.vs == 9 ? a1xVertexSource() : var.vs == 8 ? stageVertexSource() : var.vs == 7 ? plantVertexSource() : var.vs == 6 ? d2uRefVertexSource() : std::string(kVs)), Gpu::Stage::Vertex);
         // The fragment stage's extension, ahead of everything else.
         const std::string fsHeader = "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" + header.substr(header.find('\n') + 1);
-        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
+        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
         if (!vsm || !fsm) return out = VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo st[2]{};
         st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vsm, "main", nullptr};
