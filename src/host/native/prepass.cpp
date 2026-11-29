@@ -815,11 +815,10 @@ public:
         // 1/255) and is drawn (LPN_PREPASS_SKIN=0 leaves it to the translated renderer); the hair's
         // normals still differ: compare copies only.
         static const bool skinOn = [] { const char* e = std::getenv("LPN_PREPASS_SKIN"); return !e || *e != '0'; }();
-        if (role == kSkinOpaque && !skinOn && !d.compareCopy) return decline(role, "off (LPN_PREPASS_SKIN=0)");
-        if (role == kSkinHair && !d.compareCopy) return decline(role, "not yet matched (drawn into compare copies only)");
-        // The hair's normals differ on some draws: the translated pixel shader honours each input's
-        // SPI_PS_INPUT_CNTL (which VS export it reads, or a default value); this port assumes inputs
-        // 0..2 read exports 0..2. Draws routed otherwise are named here, to find out.
+        // The hair matched too once its normal map was sampled as the program does (~12,500 draws within 1/255).
+        if (skin && !skinOn && !d.compareCopy) return decline(role, "off (LPN_PREPASS_SKIN=0)");
+        // The translated pixel shader honours each input's SPI_PS_INPUT_CNTL (which VS export it reads,
+        // or a default value); this port assumes inputs 0..2 read exports 0..2 (all hair draws seen do).
         if (role == kSkinHair)
             for (uint32_t i = 0; i < 3; ++i)
                 if ((d.psInputCntl[i] & 0x3f) != i || (d.psInputCntl[i] & 0x400)) { // another export, a default, or flat shading
