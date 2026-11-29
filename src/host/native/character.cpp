@@ -412,6 +412,53 @@ constexpr Load kPsHairPHt[] = {
     P(0x10f4, 4, cP10, 0x030),
     P(0x1140, 4, cView, 0x230),
 };
+constexpr Load kPsHair[] = {
+    P(0x01c, 1, cP60, 0x0dc),
+    P(0x074, 4, cP60, 0x0d0),
+    P(0x078, 4, cP60, 0x050),
+    P(0x0d4, 4, cP60, 0x090),
+    P(0x178, 1, cFlags, 0x000),
+    P(0x1b0, 2, cView, 0x218),
+    P(0x26c, 4, cP10, 0x0f0),
+    P(0x2f8, 4, cP30, 0x0a0),
+    P(0x2fc, 4, cP30, 0x020),
+    P(0x3c0, 4, cP30, 0x0b0),
+    P(0x3c4, 4, cP30, 0x030),
+    P(0x494, 4, cP30, 0x0c0),
+    P(0x498, 4, cP30, 0x040),
+    P(0x564, 4, cP30, 0x0d0),
+    P(0x568, 4, cP30, 0x050),
+    P(0x640, 8, cP30, 0x080),
+    P(0x690, 16, cP20, 0x530),
+    P(0x698, 1, cView, 0x22c),
+    P(0x69c, 16, cP20, 0x570),
+    P(0x888, 4, cP20, 0x5b0),
+    P(0x940, 4, cP30, 0x060),
+    P(0x95c, 16, cP20, 0x4f0),
+    P(0x9d4, 2, cP0, 0x040),
+    P(0x9fc, 1, cP0, 0x048),
+    P(0xa2c, 8, cP30, 0x000),
+    P(0xa30, 8, cP70, 0x090),
+    P(0xa34, 2, cP70, 0x068),
+    P(0xa54, 4, cP10, 0x000),
+    P(0xa7c, 4, cP30, 0x0e0),
+    P(0xa80, 1, cP70, 0x088),
+    P(0xa88, 4, cP30, 0x100),
+    P(0xac8, 1, cP90, 0x134),
+    P(0xb2c, 8, cP60, 0x000),
+    P(0xb78, 1, cP0, 0x00c),
+    P(0xb7c, 4, cP30, 0x120),
+    P(0xbf0, 4, cP60, 0x110),
+    P(0xecc, 16, cP0, 0x000),
+    P(0xffc, 4, cView, 0x220),
+    P(0x1000, 8, cP10, 0x010),
+    P(0x1068, 1, cP70, 0x080),
+    P(0x1088, 1, cP70, 0x09c),
+    P(0x10a0, 1, cP50, 0x01c),
+    P(0x10a4, 1, cP60, 0x00c),
+    P(0x10a8, 4, cP10, 0x030),
+    P(0x10f4, 4, cView, 0x230),
+};
 constexpr Load kPsHairCmask[] = {
     P(0x01c, 1, cP60, 0x0dc),
     P(0x074, 4, cP60, 0x0d0),
@@ -786,6 +833,11 @@ const Variant kVariants[] = {
      kVsRigid, kPsO1dzt,
      {0x150,0x158,0x2b0,0,0xbc0,0xb4c,0,0,0,0x1178,0x1330,0x1348,0x1180,0x1218,0x1230},
      0, false, "s_o1dzt[mouth].fxo", kVsMouth}, // compare: 0 px (~6,500 draws)
+    // PS 0x53c6bf900 / VS 0x53c616500: keep suffixes exact; compare copies only.
+    {"sm_b1dzt[hair].fxo +2", "s_b1dt[hair].fxo +73", "#define HAIR\n#define HAIR_NO_CMASK\n",
+     kVsHair, kPsHair,
+     {0x128, 0xa74, 0x254, 0xa20, 0xbbc, 0xc04,
+      0x864, 0x874, 0x8ec, 0x8fc, 0, 0, 0, 0, 0}, 0, true},
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
@@ -1283,7 +1335,11 @@ void main() {
     effect=mul(F(P30,0x10c),effect);
     effect=mul(effect,add(B(0x40200000u),F(P70,0x68)));
     effect=mul(B(0x3dcccccdu),effect);
+#ifdef HAIR_NO_CMASK
+    vec3 baseSquared=mul(base.rgb,base.rgb);
+#else
     vec3 baseSquared=mul(F3(P30,0x110),mul(base.rgb,base.rgb)); // 0xb98/0xbf8/0xc98: the colour mask's tint
+#endif
     baseSquared=mac(effect,mul(F3(P30,0x100),control.g),baseSquared);
 #endif
     float primaryLum=luminance(light0);
@@ -1299,7 +1355,11 @@ void main() {
     float upper=F(P30,0x12c);
     upper=mac(-F(P30,0x12c),materialShadow,upper);
     upper=sub(1.0,upper);
+#ifdef HAIR_NO_CMASK
+    float ao=sub(1.0,control.b);
+#else
     float ao=sub(1.0,control.a);
+#endif
     ao=mac(max(0.0,min(upper,ol)),-ao,ao);
     ao=sat(mac(-F(P30,0x120),ao,1.0));
 #endif
@@ -3047,7 +3107,8 @@ void main() {
 )";
 
 bool named(const std::string& name, const char* wanted) {
-    return name == wanted || name.rfind(std::string(wanted) + " +", 0) == 0;
+    return name == wanted || (!std::strstr(wanted, " +") &&
+                              name.rfind(std::string(wanted) + " +", 0) == 0);
 }
 
 uint32_t formatComponents(uint32_t dfmt) {
