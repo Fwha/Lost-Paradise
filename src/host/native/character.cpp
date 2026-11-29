@@ -983,17 +983,31 @@ const Variant kVariants[] = {
      {0x128, 0, 0x2ac, 0x804, 0x118, 0xa20,
       0x978, 0x988, 0x9a0, 0x9b0, 0, 0, 0, 0, 0},
      0, false, nullptr, {}, true}, // compare: 1 px at 1/255 (~160 draws)
-    // Exact suffixed pair; keep unverified draws on compare copies only.
+    // Exact suffixed pair.
     {"sm_o1dztt[skin].fxo +1", "s_o1dztt[skin].fxo +4", "#define SKIN\n#define SKIN_TT\n",
      kVsSkinTt, kPsSkinTt,
      {0x1d0, 0x1e0, 0x154, 0xc88, 0xfd8, 0xfb4,
       0xe64, 0xe6c, 0xe5c, 0x1608, 0x17d0, 0x17e8,
-      0x1610, 0x16a8, 0x16c0, 0x1d8}, 0, true},
+      0x1610, 0x16a8, 0x16c0, 0x1d8}, 0, false}, // compare: 2 px of target 1, colour within 1/255 (~1,500 draws)
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
 constexpr int kSkinTtRole = 13;
 static_assert(kSkinTtRole == kVariantCount && kSkinTtRole < 48);
+// Roles 1 and 2 on trial with the translated pixel shaders' contraction and f16 export (as role
+// 13): their edge-mask target differs on sparse pixels otherwise. Compare copies only until
+// checked; LPN_CHARACTER_CONTRACT=0 puts them back as they were.
+inline bool contractTrial(int role) {
+    static const bool on = [] { const char* e = std::getenv("LPN_CHARACTER_CONTRACT"); return !e || e[0] != '0'; }();
+    return on && (role == 1 || role == 2);
+}
+inline std::string contracted(std::string source) {
+    for (size_t at; (at = source.find("precise ")) != std::string::npos;) source.erase(at, 8);
+    const std::string from = "    return vec4(halfRTZ(v.x),halfRTZ(v.y),halfRTZ(v.z),halfRTZ(v.w));";
+    if (const size_t at = source.find(from); at != std::string::npos)
+        source.replace(at, from.size(), "    return vec4(unpackHalf2x16(packHalf2x16(v.xy)),\n                unpackHalf2x16(packHalf2x16(v.zw)));");
+    return source;
+}
 
 constexpr const char* kHeader = R"(#version 450
 layout(set = 0, binding = 7, std430) readonly buffer C { uvec4 c[]; } cb;
@@ -3362,7 +3376,7 @@ public:
     bool draw(int role, const Draw& d, Gpu& gpu) override {
         if (role < 1 || role > kVariantCount) return false;
         const Variant& var = kVariants[role - 1];
-        if (var.unmatched && !d.compareCopy)
+        if ((var.unmatched || contractTrial(role)) && !d.compareCopy)
             return decline(role, "not yet matched (drawn into compare copies only)");
         const bool alternate = d.vsName && var.alternateVs && named(*d.vsName, var.alternateVs);
         const auto vsLoads = alternate ? var.alternateVsLoads : var.vsLoads;
@@ -3754,6 +3768,7 @@ private:
             header.substr(header.find('\n') + 1);
         std::string fsSource = fsHeader + defines + (role == kO1dztRole ? kO1dztFs : kFs);
         if (role == kSkinTtRole) fsSource = skinTtSource(std::move(fsSource), false);
+        if (contractTrial(role)) fsSource = contracted(std::move(fsSource));
         if (defines.find("#define HAIR_HT_CMASK\n") != std::string::npos) {
             // Inject only for this variant: existing composed GLSL stays byte-identical.
             // Apply the HAIR_CMASK tint after P90 * base.g^2, before the control term.
