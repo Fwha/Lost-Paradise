@@ -1288,6 +1288,57 @@ constexpr Load kPsLoadsM2duRef[] = {
     {false, 0x1074, 4, cBlend, 0},
     {false, 0x10cc, 1, cPsFlags, 3},
 };
+constexpr Load kPsLoadsM2du[] = {
+    {false, 0x18, 1, cPsFlags, 0},
+    {false, 0x1c, 2, cPsFlags, 1},
+    {false, 0x34, 4, cUvScale, 0},
+    {false, 0x178, 4, cShadowMap, 0},
+    {false, 0x1ac, 4, cShadowMap, 0},
+    {false, 0x1e4, 4, cTintBase, 0},
+    {false, 0x23c, 4, cTint, 0},
+    {false, 0x2a8, 4, cPointPos, 0},
+    {false, 0x310, 4, cPointColor, 0},
+    {false, 0x360, 4, cPointPos + 1, 0},
+    {false, 0x3c8, 4, cPointColor + 1, 0},
+    {false, 0x418, 4, cPointPos + 2, 0},
+    {false, 0x480, 4, cPointColor + 2, 0},
+    {false, 0x4d0, 4, cPointPos + 3, 0},
+    {false, 0x538, 4, cPointColor + 3, 0},
+    {false, 0x57c, 4, cPsCamera, 0},
+    {false, 0x5c4, 8, cDir, 0},
+    {false, 0x5d0, 1, cMisc, 1},
+    {false, 0x6a8, 8, cMul, 0},
+    {false, 0x6b0, 4, cAmbientTint, 0},
+    {false, 0x6f0, 2, cMisc2, 0},
+    {false, 0x6f4, 8, cLight, 0},
+    {false, 0x748, 8, cMaterial, 0},
+    {false, 0x764, 4, cExposure, 0},
+    {false, 0x784, 4, cAmbient, 0},
+    {false, 0x7a4, 1, cMisc, 0},
+    {false, 0xb10, 8, cDistFog, 0},
+    {false, 0xb70, 1, cPsFlags, 0},
+    {false, 0xb80, 1, cMisc, 2},
+    {false, 0xb84, 1, cMisc, 3},
+    {false, 0xb88, 1, cMisc2, 2},
+    {false, 0xb8c, 4, cOutScale, 0},
+    {false, 0xbdc, 2, cPsFlags, 1},
+    {false, 0xc10, 1, cMask0, 0},
+    {false, 0xc14, 4, cMask1, 0},
+    {false, 0xc18, 1, cMask0, 1},
+    {false, 0xc1c, 1, cMask0, 2},
+    {false, 0xc20, 1, cMisc2, 3},
+    {false, 0xd4c, 2, cMask2, 0},
+    {false, 0xda8, 2, cMask2, 2},
+    {false, 0xdac, 1, cMask0, 3},
+    {false, 0xe80, 4, cMask3, 0},
+    {false, 0xe84, 2, cMask4, 0},
+    {false, 0xe88, 1, cMask4, 2},
+    {false, 0xf40, 2, cMask5, 0},
+    {false, 0xf44, 1, cMask4, 3},
+    {false, 0xf88, 1, cPsFlags, 0},
+    {false, 0xf9c, 4, cBlend, 0},
+    {false, 0xff4, 1, cPsFlags, 3},
+};
 constexpr Load kPsLoadsO1d[] = {
     {false, 0x20, 1, cPsFlags, 0},
     {false, 0x44, 2, cPsFlags, 1},
@@ -2002,9 +2053,10 @@ const Variant kVariants[] = {
     {"r_o1x.fxo +1", "", kPsLoadsO1x, count(kPsLoadsO1x), {0, 0, 0, 0, 0x40}, 11, 0, false}, // role 33: compare 0 px
     {"r_o1x_a(vr)2d[sky].fxo", "", kPsLoadsO1xA2dSky, count(kPsLoadsO1xA2dSky), {0, 0, 0x68, 0, 0x4c}, 12, 0, false}, // role 34: compare 0 px
     {"r_b1dut.fxo", "#define SIMPLE_MATERIAL\n#define SPECULAR_GREEN\n#define MODULATED_ALPHA_TEST\n#define RASTER_DEPTH_MASK\n#define BLEND_ALPHA_BOTH\n#define P1DU_MATERIAL\n", kPsLoadsB1dut, count(kPsLoadsB1dut), {0x4c, 0x17c, 0, 0x784, 0x7e8, 0x7fc, 0, 0, 0xbb0, 0}, 1, 0, false}, // role 35: compare 0 px
+    {"r_o1dut_m(vr)2du.fxo", "#define SPECULAR_GREEN\n#define KEEP_PRIMARY_NORMAL\n#define MULTIPLY_DETAIL_REF\n#define P1DU_MATERIAL\n", kPsLoadsM2du, count(kPsLoadsM2du), {0x54, 0x160, 0x6e8, 0x818, 0x7b8, 0x7cc, 0x754, 0xc00, 0xc08, 0}, 0, 0, false}, // role 36: compare within 1/255 (~3,300 draws)
 };
 
-constexpr int kVariantCount = 35;
+constexpr int kVariantCount = 36;
 constexpr VertexShaderInfo kVertexShaders[13] = {
     {"r_b1dst_a(vr)2d.fxo", "", kVsLoads, count(kVsLoads), {3, 4, 4, 4, 2, 2, 4}, 7},
     {"r_b1dst.fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsSimple, count(kVsLoadsSimple), {3, 3, 4, 4, 2, 4, 0}, 6},
@@ -2822,6 +2874,63 @@ void main() {
     o1 = swz(half4(vec4(mask, 0.0, 0.0, alpha1)), so.y);
 }
 )";
+
+// r_o1dut_m(vr)2du, PS 0x53c5dba00: specialize only this new variant.
+// P1DU_MATERIAL supplies the matching ordered lights, fog, mask and reciprocal-w alpha;
+// MULTIPLY_DETAIL_REF supplies the identical detail attenuation (without reflection).
+std::string m2duFragmentSource() {
+    std::string source = kFs;
+    auto replace = [&](const char* from, const char* to) {
+        source.replace(source.find(from), std::strlen(from), to);
+    };
+    const size_t first = source.find("#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)\n    vec3 P");
+    const size_t last = source.find("\n    float shR", first);
+    // 0x54..0x14c: primary normal only; defer diffuse detail until 0x6e8.
+    source.replace(first, last - first, R"(
+    vec3 P = a7.xyz, gn = a3.xyz, tg = a6.xyz;
+    vec3 bt;
+    bt.x = mul(a6.w, mac(gn.z, -tg.y, mul(gn.y, tg.z)));
+    bt.y = mul(a6.w, mac(gn.x, -tg.z, mul(gn.z, tg.x)));
+    bt.z = mul(a6.w, mac(gn.y, -tg.x, mul(gn.x, tg.y)));
+    vec2 s = at(0, uv0 * cf(21).zw).rg;
+    vec2 nxy = vec2(mac(2.0, s.x, -1.0), mac(2.0, s.y, -1.0));
+    float nz = sqrt(clamp(1.0 - mac(nxy.y, nxy.y, mul(nxy.x, nxy.x)), 0.0, 1.0));
+    vec3 N;
+    for (int i = 0; i < 3; ++i)
+        N[i] = mac(nz, gn[i], mac(bt[i], nxy.y, mul(tg[i], nxy.x)));
+    float ni = inversesqrt(mac(N.z, N.z, mac(N.y, N.y, mul(N.x, N.x))));
+    for (int i = 0; i < 3; ++i) N[i] = mul(ni, N[i]);
+)");
+    replace("vec3 away = cs * inversesqrt(cd2);",
+            "vec3 away; for (int i = 0; i < 3; ++i) away[i] = mul(cs[i], inversesqrt(cd2));");
+    // Reuse the sibling's exact weight/fade operations in the ordered lighting path.
+    const size_t fadeFirst = source.find("#elif defined(MULTIPLY_DETAIL_REF)\n    vec3 adjBase;");
+    const size_t fadeLast = source.find("#elif defined(DIFFUSE_DETAIL_ONLY)", fadeFirst);
+    std::string fade = source.substr(fadeFirst, fadeLast - fadeFirst);
+    fade.erase(0, fade.find('\n') + 1);
+    const size_t sampleFirst = source.find("    vec4 screenLight = at(3, ruv); // 0x64c");
+    const size_t sampleLast = source.find("    float invExposure", sampleFirst);
+    source.replace(sampleFirst, sampleLast - sampleFirst, R"(
+    vec4 detail4 = at(2, uv1);                         // 0x6e8
+    vec3 detail = detail4.rgb;
+    vec4 specDetailSample = at(6, uv1 * cf(44).xy);     // 0x754: green only
+    vec4 base = at(4, uv0);                           // 0x7b8
+    vec4 specSample = at(5, uv0 * cf(21).xy);          // 0x7cc: green only
+    precise float dw = detail4.a * a2.w;              // 0x7fc
+)" + fade + R"(
+    float specMat = adjSpec.x;
+    vec4 screenLight = at(3, ruv);                    // 0x818
+)");
+    // 0x860..0x9fc: attenuate the squared base before both ambient and final diffuse.
+    replace("float b2 = mul(base[i], base[i]);\n        float ambient",
+            "float b2 = adjBase[i];\n        float ambient");
+    // 0xb94..0xba0: global alpha gain, material gain, then raw base alpha.
+    replace("float alpha = mul(mul(cf(44).z, mul(misc.w, misc.z)), base.a);",
+            "float alpha = mul(mul(mul(misc.z, misc.w), cf(44).z), base.a);");
+    // 0xdd0/0xde8 and 0xe0c/0xe1c: implicit-LOD depth samples, then ordered MACs.
+    replace("#ifdef P1D_AG_MATERIAL", "#if 1");
+    return source;
+}
 
 // Reuse the ordered lighting/mask math without changing any existing shader source.
 std::string b1dutFragmentSource() {
@@ -5264,7 +5373,7 @@ private:
         const VkShaderModule vsm = gpu.shader(header + vsDefs + (var.vs == 12 ? o1xA2dSkyVertexSource() : var.vs == 11 ? o1xVertexSource() : var.vs == 10 ? plantAgVertexSource() : var.vs == 9 ? a1xVertexSource() : var.vs == 8 ? stageVertexSource() : var.vs == 7 ? plantVertexSource() : var.vs == 6 ? d2uRefVertexSource() : std::string(kVs)), Gpu::Stage::Vertex);
         // The fragment stage's extension, ahead of everything else.
         const std::string fsHeader = "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" + header.substr(header.find('\n') + 1);
-        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 12 ? o1xA2dSkyFragmentSource() : var.vs == 11 ? std::string(kFsO1x) : var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : var.loads == kPsLoadsB1dut ? b1dutFragmentSource() : var.loads == kPsLoadsP1d ? p1dFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
+        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 12 ? o1xA2dSkyFragmentSource() : var.vs == 11 ? std::string(kFsO1x) : var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : var.loads == kPsLoadsM2du ? m2duFragmentSource() : var.loads == kPsLoadsB1dut ? b1dutFragmentSource() : var.loads == kPsLoadsP1d ? p1dFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
         if (!vsm || !fsm) return out = VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo st[2]{};
         st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vsm, "main", nullptr};

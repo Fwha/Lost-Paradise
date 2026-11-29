@@ -48,7 +48,9 @@ enum : uint32_t {
     cPalette = 456,  // x: palette first dword, including Buffer::byteOffset
     cVHair = 457, // VSV[0x10]: original hair material buffer layout
     cFetchExtra = 460, // two additional fetch inputs for SKIN_TT
-    kConstants = 462,
+    cHflashFetch = 462, // ten variant fetch inputs; verified GLSL keeps cFetch
+    cHflashLoads = 472, // variant scalar-load windows, in instruction order
+    kConstants = 492,
     kDeformations = 4,
 };
 
@@ -1056,6 +1058,67 @@ constexpr Load kPsO1dzt[] = {
     P(0x1520, 4, cView, 0x230),
     P(0x1598, 1, cView, 0x22c),
 };
+// hflash edge: no deformation or fog, plus a separate per-bone flash weight.
+constexpr Load kVsHflash[] = {
+    V(0x11c, 4, cV10, 0x170),
+    V(0x120, 1, cV40, 0x000),
+    V(0x2d8, 4, cV30, 0x220),
+    V(0x2fc, 4, cV10, 0x160),
+    V(0x334, 4, cV0, 0x020),
+    V(0x338, 8, cV0, 0x000),
+    V(0x384, 8, cV30, 0x040),
+    V(0x388, 16, cV30, 0x000),
+    V(0x38c, 4, cV30, 0x060),
+};
+constexpr Load kVsHflashGore[] = {
+    {true, 0x78, 8, cHflashLoads + 0, 0},
+    {true, 0x12c, 4, cHflashLoads + 2, 0},
+    {true, 0x130, 1, cHflashLoads + 3, 0},
+    {true, 0x470, 4, cHflashLoads + 4, 0},
+    {true, 0x494, 4, cHflashLoads + 5, 0},
+    {true, 0x524, 8, cHflashLoads + 6, 0},
+    {true, 0x528, 16, cHflashLoads + 8, 0},
+    {true, 0x52c, 4, cHflashLoads + 12, 0},
+    {true, 0x530, 4, cHflashLoads + 13, 0},
+    {true, 0x534, 8, cHflashLoads + 14, 0},
+};
+
+constexpr Load kVsHflashCloth[] = {
+    {true, 0x1c, 4, cHflashLoads + 0, 0},
+    {true, 0x20, 8, cHflashLoads + 1, 0},
+    {true, 0x24, 4, cHflashLoads + 3, 0},
+    {true, 0x28, 1, cHflashLoads + 4, 0},
+    {true, 0xb0, 4, cHflashLoads + 5, 0},
+    {true, 0xd4, 4, cHflashLoads + 6, 0},
+    {true, 0xf0, 4, cHflashLoads + 7, 0},
+    {true, 0xf4, 8, cHflashLoads + 8, 0},
+    {true, 0xf8, 1, cHflashLoads + 10, 0},
+    {true, 0x148, 8, cHflashLoads + 11, 0},
+    {true, 0x14c, 16, cHflashLoads + 13, 0},
+    {true, 0x150, 4, cHflashLoads + 17, 0},
+};
+
+constexpr Load kVsHflashClothGore[] = {
+    {true, 0x20, 8, cHflashLoads + 0, 0},
+    {true, 0x9c, 4, cHflashLoads + 2, 0},
+    {true, 0xa0, 8, cHflashLoads + 3, 0},
+    {true, 0xa4, 4, cHflashLoads + 5, 0},
+    {true, 0xa8, 1, cHflashLoads + 6, 0},
+    {true, 0x254, 4, cHflashLoads + 7, 0},
+    {true, 0x278, 4, cHflashLoads + 8, 0},
+    {true, 0x2dc, 1, cHflashLoads + 9, 0},
+    {true, 0x34c, 8, cHflashLoads + 10, 0},
+    {true, 0x350, 16, cHflashLoads + 12, 0},
+    {true, 0x354, 4, cHflashLoads + 16, 0},
+    {true, 0x358, 4, cHflashLoads + 17, 0},
+    {true, 0x35c, 8, cHflashLoads + 18, 0},
+};
+
+constexpr Load kPsHflash[] = {
+    P(0x1b0, 1, cFlags, 0x000),
+    P(0x214, 4, cView, 0x230),
+};
+
 #undef V
 #undef P
 
@@ -1144,13 +1207,17 @@ const Variant kVariants[] = {
      "#define EYE\n#define EYE_NO_ZT\n#define EYE_REF\n",
      kVsEyeRef, kPsEyeRef,
      {0, 0, 0x188, 0, 0x188}, 0xd1c, false, nullptr, {}, true}, // compare: within 1/255 (~400 draws)
+    {"ps_hflash_edge_ex.pso", "vs_hflash_edge_ex.vso", "",
+     kVsHflash, kPsHflash, {0x30, 0, 0, 0, 0x38},
+     0, false, nullptr, {}, true}, // compare: 0 px (83 draws); other VS, blends, strides are compare-only
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
 constexpr int kSkinTtRole = 13;
 constexpr int kEyeO1dRole = 14;
 constexpr int kEyeRefRole = 15;
-static_assert(kEyeRefRole == kVariantCount && kEyeRefRole < 48);
+constexpr int kHflashRole = 16;
+static_assert(kHflashRole == kVariantCount && kHflashRole < 48);
 // Roles 1 and 2 with the translated pixel shaders' contraction and f16 export (as role 13): the
 // edge-mask target went from ~26,000 differing px per 10 s to ~40 (Fwha's compare run).
 // LPN_CHARACTER_CONTRACT=0 puts them back as they were.
@@ -1410,6 +1477,1247 @@ void main() {
 #endif
     p4 = vec4(normal,lp.y);
     p5 = vec4(tangent,handed);
+}
+)";
+
+
+// VS 0x53c3b8800. Fetch decoding and boneRow are shared; the position path is
+// distinct: add the world offset to the anchor BEFORE accumulating translations.
+// Every arithmetic instruction uses the translated VS's precise boundary.
+constexpr const char* kHflashVs = R"(
+layout(location=6) out vec4 p6;
+layout(set=0,binding=10,std430) readonly buffer FlashWeights { uint w[]; } flash;
+void main() {
+    vec3 local = fetch(0u).xyz;
+    vec4 fw = fetch(1u);
+    uvec4 indices = fetchBits(2u);
+    vec4 en = fetch(3u), et = fetch(4u);
+    vec2 uv = fetch(5u).xy;
+    float sum = add(fw.y,fw.z);
+    sum = add(sum,fw.w);
+    vec4 weights = vec4(sub(1.0,sum),fw.yzw);
+    vec4 bone[12];
+    for (int k=0;k<4;++k)
+        for (int r=0;r<3;++r) bone[3*k+r] = boneRow(indices[k],uint(r));
+    vec3 M[3];
+    vec3 world;
+    for (int r=0;r<3;++r) M[r] = mul(bone[r].xyz,weights.x);
+    // Preserve even the source operand order of the translated instructions.
+    M[0] = mac(weights.y,bone[3].xyz,M[0]);
+    M[1] = vec3(mac(bone[4].x,weights.y,M[1].x),
+                mac(weights.y,bone[4].y,M[1].y),mac(weights.y,bone[4].z,M[1].z));
+    M[2] = vec3(mac(weights.y,bone[5].x,M[2].x),
+                mac(bone[5].y,weights.y,M[2].y),mac(weights.y,bone[5].z,M[2].z));
+    for (int r=0;r<3;++r) M[r] = mac(weights.z,bone[6+r].xyz,M[r]);
+    M[0] = vec3(mac(weights.w,bone[9].x,M[0].x),
+                mac(bone[9].y,weights.w,M[0].y),mac(bone[9].z,weights.w,M[0].z));
+    M[1] = mac(weights.w,bone[10].xyz,M[1]);
+    M[2] = vec3(mac(weights.w,bone[11].x,M[2].x),
+                mac(bone[11].y,weights.w,M[2].y),mac(bone[11].z,weights.w,M[2].z));
+    for (int r=0;r<3;++r) {
+        precise float anchor = floor(bone[r].w);
+        float fraction = sub(bone[r].w,anchor);
+        float t = add(F(V10,0x170+4*r),anchor);
+        t = mac(weights.x,fraction,t);
+        t = mac(weights.y,sub(bone[3+r].w,anchor),t);
+        t = mac(weights.z,sub(bone[6+r].w,anchor),t);
+        t = mac(weights.w,sub(bone[9+r].w,anchor),t);
+        t = mac(M[r].x,local.x,t);
+        t = mac(M[r].y,local.y,t);
+        world[r] = mac(M[r].z,local.z,t);
+    }
+    uint flags = U(V40,0);
+    vec3 q = world;
+    if (!(has(flags,0x80000u) && !has(flags,0x100000u)))
+        q = sub(world,F3(V30,0x220));
+    vec3 lp = world;
+    if (has(flags,0x80000u)) lp = add(F3(V10,0x160),world);
+    vec3 e;
+    for (int r=0;r<3;++r) e[r] = D3(F3(V30,0x40+16*r),q);
+    vec4 clip;
+    for (int r=0;r<4;++r) {
+        vec4 P = F4(V30,16*r);
+        float t = mac(P.x,e.x,P.w);
+        t = mac(P.y,e.y,t);
+        clip[r] = mac(P.z,e.z,t);
+    }
+    gl_Position = clip;
+    // The translator's post-export adjustment has NO precise qualifier.
+    if (cb.c[455].z != 0u) gl_Position.z = (gl_Position.z+gl_Position.w)*0.5;
+
+    // Transform each skinned matrix column into view space before applying
+    // the decoded normal/tangent (reassociation changes the result).
+    vec3 columns[3];
+    for (int j=0;j<3;++j)
+        for (int r=0;r<3;++r) {
+            vec3 V = F3(V30,0x40+16*r);
+            float t = mul(V.x,M[0][j]);
+            t = mac(V.y,M[1][j],t);
+            columns[j][r] = mac(V.z,M[2][j],t);
+        }
+    float decode = B(0x40008102u);
+    vec3 on = mac(decode,en.xyz,vec3(-1.0));
+    vec3 ot = mac(decode,et.xyz,vec3(-1.0));
+    vec3 normal = mul(columns[0],on.x);
+    normal = mac(on.y,columns[1],normal);
+    normal = mac(on.z,columns[2],normal);
+    vec3 tangent = mul(columns[0],ot.x);
+    tangent = vec3(mac(columns[1].x,ot.y,tangent.x),
+                   mac(columns[1].y,ot.y,tangent.y),mac(ot.y,columns[1].z,tangent.z));
+    tangent = vec3(mac(columns[2].x,ot.z,tangent.x),
+                   mac(ot.z,columns[2].y,tangent.y),mac(ot.z,columns[2].z,tangent.z));
+    vec3 viewPosition;
+    for (int r=0;r<3;++r) {
+        vec4 V = F4(V30,0x40+16*r);
+        float t = mac(V.x,lp.x,V.w);
+        t = mac(V.y,lp.y,t);
+        viewPosition[r] = mac(V.z,lp.z,t);
+    }
+    // These four loads use the SECOND palette, with the original fw.x,
+    // not the residual weight used for the skinned position.
+    uint base = cb.c[460].x;
+    float coverage = mul(fw.x,B(flash.w[base+4u*indices.x]));
+    coverage = mac(fw.y,B(flash.w[base+4u*indices.y]),coverage);
+    coverage = mac(fw.z,B(flash.w[base+4u*indices.z]),coverage);
+    coverage = mac(fw.w,B(flash.w[base+4u*indices.w]),coverage);
+    p0 = vec4(uv,0.0,0.0);
+    p1 = vec4(normal,0.0);
+    p2 = vec4(tangent,mac(decode,et.w,-1.0));
+    p3 = vec4(viewPosition,0.0);
+    p4 = F4(V0,0);
+    p5 = vec4(F3(V0,0x10),coverage);
+    p6 = vec4(F3(V0,0x20),0.0);
+}
+)";
+
+std::string hflashVsSource() {
+    const std::string shared = kVs;
+    return std::string(kHeader) + shared.substr(0,shared.find("void main()")) + kHflashVs;
+}
+
+// Archive VS instruction order, including source operands and precise boundaries.
+// Palette address setup is expressed by boneRow; scalar windows are captured by PC.
+// Gore and gore+wrinkle have identical instruction streams.
+constexpr const char* kHflashGoreVs = R"(
+layout(location=6) out vec4 p6;
+layout(set=0,binding=10,std430) readonly buffer FlashWeights { uint w[]; } flash;
+uint H(float x) { return floatBitsToUint(x); }
+void main() {
+    float s0, s1, s2, s3, s4, s5, s6, s7;
+    float s8, s9, s10, s11, s12, s13, s14, s15;
+    float s16, s17, s18, s19, s20, s21, s22, s23;
+    float s24, s25, s26, s27, s28, s29, s30, s31;
+    float s32, s33, s34, s35, s36, s37, s38, s39;
+    float s40, s41, s42, s43, s44, s45, v0, v1;
+    float v2, v3, v4, v5, v6, v7, v8, v9;
+    float v10, v11, v12, v13, v14, v15, v16, v17;
+    float v18, v19, v20, v21, v22, v23, v24, v25;
+    float v26, v27, v28, v29, v30, v31, v32, v33;
+    float v34, v35, v36, v37, v38, v39, v40, v41;
+    float v42, v43, v44, v45, v46, v47, v48, v49;
+    float v50, v51, v52, v53, v54, v55, v56, v57;
+    float v58, v59, v60, v61, v62, v63, v64, v65;
+    float v66, v67, v68, v69, v70, v71, v72, v73;
+    float v74, v75, v76, v77, v78, v79, v80, v81;
+    float v82, v83, v84, v85, v86, v87, v88, v89;
+    float v90, v91, v92, v93;
+    uint lo = 0u, hi = 0u; bool cc = false;
+    { vec4 f = fetch(0u); v4 = f.x; v5 = f.y; v6 = f.z; v7 = f.w; }
+    { vec4 f = fetch(1u); v8 = f.x; v9 = f.y; v10 = f.z; v11 = f.w; }
+    { vec4 f = fetch(2u); v12 = f.x; v13 = f.y; v14 = f.z; v15 = f.w; }
+    { vec4 f = fetch(3u); v16 = f.x; v17 = f.y; v18 = f.z; v19 = f.w; }
+    { vec4 f = fetch(4u); v20 = f.x; v21 = f.y; v22 = f.z; v23 = f.w; }
+    { vec4 f = fetch(5u); v24 = f.x; v25 = f.y; v26 = f.z; v27 = f.w; }
+    { vec4 f = fetch(6u); v28 = f.x; v29 = f.y; v30 = f.z; v31 = f.w; }
+    { vec4 f = fetch(7u); v32 = f.x; v33 = f.y; v34 = f.z; v35 = f.w; }
+    { vec4 f = fetch(8u); v36 = f.x; v37 = f.y; v38 = f.z; v39 = f.w; }
+    { vec4 f = fetch(9u); v40 = f.x; v41 = f.y; v42 = f.z; v43 = f.w; }
+    s16 = F(472,0); s17 = F(472,4); s18 = F(472,8); s19 = F(472,12); s20 = F(472,16); s21 = F(472,20); s22 = F(472,24); s23 = F(472,28);
+    s44 = B(0x3a83126fu);
+    v7 = B(H(v28) >> 19u);
+    v19 = B(0x1f00u & H(v7));
+    s14 = B(0x39800801u);
+    { vec4 b = boneRow(H(v12),1u); v84 = b.x; v85 = b.y; v86 = b.z; v87 = b.w; }
+    { vec4 b = boneRow(H(v12),2u); v80 = b.x; v81 = b.y; v82 = b.z; v83 = b.w; }
+    { vec4 b = boneRow(H(v12),0u); v76 = b.x; v77 = b.y; v78 = b.z; v79 = b.w; }
+    { vec4 b = boneRow(H(v13),1u); v72 = b.x; v73 = b.y; v74 = b.z; v75 = b.w; }
+    { vec4 b = boneRow(H(v13),2u); v68 = b.x; v69 = b.y; v70 = b.z; v71 = b.w; }
+    { vec4 b = boneRow(H(v13),0u); v64 = b.x; v65 = b.y; v66 = b.z; v67 = b.w; }
+    { vec4 b = boneRow(H(v14),1u); v48 = b.x; v49 = b.y; v50 = b.z; v51 = b.w; }
+    { vec4 b = boneRow(H(v14),2u); v52 = b.x; v53 = b.y; v54 = b.z; v55 = b.w; }
+    { vec4 b = boneRow(H(v14),0u); v56 = b.x; v57 = b.y; v58 = b.z; v59 = b.w; }
+    { vec4 b = boneRow(H(v15),1u); v0 = b.x; v1 = b.y; v2 = b.z; v3 = b.w; }
+    { vec4 b = boneRow(H(v15),2u); v44 = b.x; v45 = b.y; v46 = b.z; v47 = b.w; }
+    { vec4 b = boneRow(H(v15),0u); v60 = b.x; v61 = b.y; v62 = b.z; v63 = b.w; }
+    s8 = F(474,0); s9 = F(474,4); s10 = F(474,8); s11 = F(474,12);
+    s15 = F(475,0);
+    lo = (s44 <= v40) ? 1u : 0u; hi = 0u;
+    v40 = add(s20,v40);
+    v38 = lo != 0u ? 1.0 : 0.0;
+    lo = (s44 <= v41) ? 1u : 0u; hi = 0u;
+    v39 = add(s21,v41);
+    v30 = B(bitfieldExtract(H(v28),1,13));
+    v7 = lo != 0u ? 1.0 : 0.0;
+    lo = (s44 <= v42) ? 1u : 0u; hi = 0u;
+    v39 = sat(add(-1.0,v39));
+    v41 = add(s22,v42);
+    v42 = sat(add(-1.0,v40));
+    v88 = mul(v38,v42);
+    v35 = B(bitfieldExtract(H(v32),1,13));
+    v26 = B(bitfieldExtract(H(v28),14,13));
+    v27 = B(H(v32) >> 19u);
+    { precise float r = float(H(v30)); v34 = r; }
+    v30 = B(H(v29) >> 24u);
+    v88 = mac(v39,v7,v88);
+    v39 = add(s23,v43);
+    v34 = mac(s14,v34,-1.0);
+    v42 = B(bitfieldExtract(H(v36),1,13));
+    v91 = mul(s16,v34);
+    v40 = sat(add(-1.0,v41));
+    v41 = lo != 0u ? 1.0 : 0.0;
+    lo = (s44 <= v43) ? 1u : 0u; hi = 0u;
+    { precise float r = float(H(v26)); v31 = r; }
+    v26 = B(0x1f00u & H(v27));
+    v27 = B(H(v33) >> 24u);
+    v38 = B(bitfieldExtract(H(v32),14,13));
+    { precise float r = float(H(v38)); v38 = r; }
+    v90 = mac(s14,v38,-1.0);
+    v7 = mac(v41,v40,v88);
+    { precise float r = float(H(v35)); v41 = r; }
+    v35 = B(H(v36) >> 19u);
+    v43 = B(0x1f00u & H(v35));
+    v88 = B(H(v37) >> 24u);
+    v40 = mac(s14,v31,-1.0);
+    { precise float r = float(H(v42)); v35 = r; }
+    v42 = B(bitfieldExtract(H(v36),14,13));
+    v31 = lo != 0u ? 1.0 : 0.0;
+    v19 = B(H(v30) + H(v19));
+    { precise float r = float(H(v19)); v19 = r; }
+    v89 = B(H(v27) + H(v26));
+    v26 = sat(add(-1.0,v39));
+    v27 = B(H(v88) + H(v43));
+    v43 = mac(s14,v41,-1.0);
+    { precise float r = float(H(v89)); v41 = r; }
+    v89 = mac(s14,v19,-1.0);
+    { precise float r = float(H(v27)); v27 = r; }
+    v91 = mac(s17,v43,v91);
+    v39 = mul(s16,v40);
+    { precise float r = float(H(v42)); v30 = r; }
+    v42 = mac(s14,v41,-1.0);
+    v41 = add(v9,v10);
+    v19 = add(v41,v11);
+    v92 = mac(s14,v30,-1.0);
+    v39 = mac(s17,v90,v39);
+    v19 = sub(1.0,v19);
+    v39 = mac(s18,v92,v39);
+    v88 = mac(s14,v35,-1.0);
+    v38 = mac(s18,v88,v91);
+    v91 = mac(s14,v27,-1.0);
+    v7 = sat(mac(v26,v31,v7));
+    v26 = mul(s16,v89);
+    v26 = mac(s17,v42,v26);
+    v26 = mac(s18,v91,v26);
+    v27 = mac(v7,v38,v4);
+    s11 = B(H(s15) & 0x80000u); cc = H(s11) != 0u;
+    cc = H(s11) != 0u;
+    v5 = mac(v39,v7,v5);
+    v38 = mac(v7,v26,v6);
+    hi = cc ? 1u : 0u;
+    lo = H(s15) & 0x100000u; cc = lo != 0u;
+    cc = lo != 0u;
+    lo = cc ? 0u : 1u;
+    lo = hi & lo; cc = lo != 0u;
+    { precise float r = floor(v87); v26 = r; }
+    { precise float r = floor(v83); v6 = r; }
+    { precise float r = floor(v79); v4 = r; }
+    v30 = sub(v87,v26);
+    v87 = add(s9,v26);
+    v35 = sub(v83,v6);
+    v83 = add(s10,v6);
+    v41 = sub(v79,v4);
+    v93 = add(s8,v4);
+    v75 = sub(v75,v26);
+    v31 = mul(v84,v19);
+    v71 = sub(v71,v6);
+    v39 = mul(v80,v19);
+    v79 = sub(v67,v4);
+    v76 = mul(v76,v19);
+    v87 = mac(v19,v30,v87);
+    v83 = mac(v19,v35,v83);
+    v93 = mac(v19,v41,v93);
+    v51 = sub(v51,v26);
+    v30 = mac(v72,v9,v31);
+    v31 = mul(v85,v19);
+    v55 = sub(v55,v6);
+    v35 = mul(v81,v19);
+    v59 = sub(v59,v4);
+    v87 = mac(v9,v75,v87);
+    v83 = mac(v9,v71,v83);
+    v39 = mac(v9,v68,v39);
+    v93 = mac(v9,v79,v93);
+    v76 = mac(v9,v64,v76);
+    v64 = mul(v77,v19);
+    v3 = sub(v3,v26);
+    v26 = mul(v86,v19);
+    v6 = sub(v47,v6);
+    v87 = mac(v10,v51,v87);
+    v30 = mac(v10,v48,v30);
+    v31 = mac(v9,v73,v31);
+    v83 = mac(v10,v55,v83);
+    v55 = mac(v52,v10,v39);
+    v39 = mul(v82,v19);
+    v52 = sub(v63,v4);
+    v4 = mul(v78,v19);
+    v35 = mac(v9,v69,v35);
+    v93 = mac(v10,v59,v93);
+    v76 = mac(v10,v56,v76);
+    v64 = mac(v9,v65,v64);
+    v19 = mac(v0,v11,v30);
+    v53 = mac(v53,v10,v35);
+    v87 = mac(v11,v3,v87);
+    v31 = mac(v10,v49,v31);
+    v26 = mac(v9,v74,v26);
+    v83 = mac(v11,v6,v83);
+    v55 = mac(v11,v44,v55);
+    v39 = mac(v9,v70,v39);
+    v93 = mac(v11,v52,v93);
+    v76 = mac(v11,v60,v76);
+    v64 = mac(v10,v57,v64);
+    v4 = mac(v9,v66,v4);
+    v6 = mac(v54,v10,v39);
+    v87 = mac(v27,v19,v87);
+    v31 = mac(v11,v1,v31);
+    v26 = mac(v10,v50,v26);
+    v83 = mac(v27,v55,v83);
+    v53 = mac(v11,v45,v53);
+    v93 = mac(v27,v76,v93);
+    v64 = mac(v11,v61,v64);
+    v4 = mac(v10,v58,v4);
+    v87 = mac(v5,v31,v87);
+    v26 = mac(v11,v2,v26);
+    v83 = mac(v5,v53,v83);
+    v6 = mac(v11,v46,v6);
+    v93 = mac(v5,v64,v93);
+    v4 = mac(v11,v62,v4);
+    v87 = mac(v38,v26,v87);
+    v83 = mac(v38,v6,v83);
+    v93 = mac(v38,v4,v93);
+    v45 = v87;
+    v44 = v83;
+    v46 = v93;
+    if (!cc) {
+    s0 = F(476,0); s1 = F(476,4); s2 = F(476,8); s3 = F(476,12);
+    v46 = sub(v93,s0);
+    v45 = sub(v87,s1);
+    v44 = sub(v83,s2);
+    }
+    cc = H(s11) != 0u;
+    if (cc) {
+    s0 = F(477,0); s1 = F(477,4); s2 = F(477,8); s3 = F(477,12);
+    v93 = add(s0,v93);
+    v87 = add(s1,v87);
+    v83 = add(s2,v83);
+    }
+    v0 = B(flash.w[cb.c[460].x+4u*H(v12)]);
+    v1 = B(flash.w[cb.c[460].x+4u*H(v13)]);
+    v2 = B(flash.w[cb.c[460].x+4u*H(v14)]);
+    v3 = B(flash.w[cb.c[460].x+4u*H(v15)]);
+    v12 = mul(v34,v34);
+    v14 = mul(v43,v43);
+    v12 = mac(v40,v40,v12);
+    v40 = mul(v88,v88);
+    v14 = mac(v90,v90,v14);
+    v15 = B(1u & H(v36));
+    v12 = mac(v89,v89,v12);
+    v14 = mac(v42,v42,v14);
+    v40 = mac(v92,v92,v40);
+    { precise float r = sqrt(v12); v36 = r; }
+    { precise float r = sqrt(v14); v34 = r; }
+    v14 = mac(v91,v91,v40);
+    v40 = B(1u & H(v28));
+    { precise float r = float(H(v15)); v28 = r; }
+    v12 = add(v36,v34);
+    { precise float r = sqrt(v14); v15 = r; }
+    { precise float r = float(H(v40)); v40 = r; }
+    v14 = B(1u & H(v32));
+    v32 = mul(s18,v28);
+    s20 = F(478,0); s21 = F(478,4); s22 = F(478,8); s23 = F(478,12); s24 = F(478,16); s25 = F(478,20); s26 = F(478,24); s27 = F(478,28);
+    s0 = F(480,0); s1 = F(480,4); s2 = F(480,8); s3 = F(480,12); s4 = F(480,16); s5 = F(480,20); s6 = F(480,24); s7 = F(480,28); s8 = F(480,32); s9 = F(480,36); s10 = F(480,40); s11 = F(480,44); s12 = F(480,48); s13 = F(480,52); s14 = F(480,56); s15 = F(480,60);
+    s36 = F(484,0); s37 = F(484,4); s38 = F(484,8); s39 = F(484,12);
+    s40 = F(485,0); s41 = F(485,4); s42 = F(485,8); s43 = F(485,12);
+    s28 = F(486,0); s29 = F(486,4); s30 = F(486,8); s31 = F(486,12); s32 = F(486,16); s33 = F(486,20); s34 = F(486,24); s35 = F(486,28);
+    v12 = add(v12,v15);
+    v28 = mul(s16,v40);
+    v40 = B(0xffu & H(v29));
+    { precise float r = float(H(v14)); v42 = r; }
+    lo = (s44 <= v32) ? 1u : 0u; hi = 0u;
+    v14 = add(B(0x3a83126fu),v12);
+    { precise float r = float(H(v40)); v43 = r; }
+    v32 = mul(s17,v42);
+    v13 = B(0xffu & H(v33));
+    s19 = B(0x40008102u);
+    v12 = mac(s19,v16,-1.0);
+    v40 = B(bitfieldExtract(H(v29),8,8));
+    s45 = B(0x3c010204u);
+    { precise float r = 1.0 / v14; v14 = r; }
+    v42 = mul(s16,v36);
+    v43 = mac(s45,v43,-v12);
+    { precise float r = float(H(v13)); v36 = r; }
+    v16 = B(0xffu & H(v37));
+    v13 = mac(s19,v17,-1.0);
+    v47 = mul(s20,v46);
+    v17 = mul(s24,v46);
+    v47 = mac(s21,v45,v47);
+    v51 = mul(s36,v46);
+    v48 = s3;
+    v50 = s7;
+    v49 = s11;
+    v46 = s15;
+    v47 = mac(s22,v44,v47);
+    v17 = mac(s25,v45,v17);
+    v52 = mac(s0,v47,v48);
+    v48 = mac(s8,v47,v49);
+    v49 = mac(s12,v47,v46);
+    v17 = mac(s26,v44,v17);
+    v51 = mac(s37,v45,v51);
+    v45 = mac(s4,v47,v50);
+    v52 = mac(s1,v17,v52);
+    v51 = mac(s38,v44,v51);
+    v45 = mac(s5,v17,v45);
+    v48 = mac(s9,v17,v48);
+    v49 = mac(s13,v17,v49);
+    v52 = mac(s2,v51,v52);
+    v45 = mac(s6,v51,v45);
+    v48 = mac(s10,v51,v48);
+    v49 = mac(s14,v51,v49);
+    gl_Position = vec4(v52,v45,v48,v49);
+    if (cb.c[455].z != 0u) gl_Position.z = (gl_Position.z+gl_Position.w)*0.5;
+    { precise float r = float(H(v40)); v40 = r; }
+    v46 = B(bitfieldExtract(H(v33),8,8));
+    v47 = B(bitfieldExtract(H(v29),16,8));
+    v42 = mul(v42,v14);
+    v29 = add(-1.0,v43);
+    v17 = mul(s16,v7);
+    v43 = mul(s17,v34);
+    v44 = mac(s45,v36,-v12);
+    { precise float r = float(H(v16)); v5 = r; }
+    v27 = mac(s45,v40,-v13);
+    { precise float r = float(H(v46)); v46 = r; }
+    v34 = B(bitfieldExtract(H(v37),8,8));
+    { precise float r = float(H(v47)); v36 = r; }
+    v16 = mac(s19,v18,-1.0);
+    v47 = B(bitfieldExtract(H(v33),16,8));
+    v33 = mac(v17,v29,v12);
+    v40 = mul(v43,v14);
+    v43 = add(-1.0,v44);
+    v18 = mul(s17,v7);
+    v44 = mul(s18,v15);
+    v29 = lo != 0u ? 1.0 : 0.0;
+    lo = (s44 <= v28) ? 1u : 0u; hi = 0u;
+    v30 = lo != 0u ? 1.0 : 0.0;
+    lo = (s44 <= v32) ? 1u : 0u; hi = 0u;
+    v28 = lo != 0u ? 1.0 : 0.0;
+    v15 = mul(v42,v30);
+    v5 = mac(s45,v5,-v12);
+    v32 = add(v30,v28);
+    v42 = add(-1.0,v27);
+    v27 = mac(s45,v46,-v13);
+    { precise float r = float(H(v34)); v34 = r; }
+    v36 = mac(s45,v36,-v16);
+    { precise float r = float(H(v47)); v46 = r; }
+    v37 = B(bitfieldExtract(H(v37),16,8));
+    v33 = mul(v15,v33);
+    v28 = mul(v40,v28);
+    v40 = mac(v18,v43,v12);
+    v14 = mul(v44,v14);
+    v43 = add(-1.0,v5);
+    v7 = mul(s18,v7);
+    v32 = add(v32,v29);
+    v42 = mac(v17,v42,v13);
+    v44 = add(-1.0,v27);
+    v34 = mac(s45,v34,-v13);
+    v36 = add(-1.0,v36);
+    v5 = mac(s45,v46,-v16);
+    { precise float r = float(H(v37)); v37 = r; }
+    v46 = mac(v28,v40,v33);
+    v29 = mul(v14,v29);
+    v14 = mac(v7,v43,v12);
+    lo = (-v32 >= 0.0) ? 1u : 0u; hi = 0u;
+    v32 = mul(v15,v42);
+    v40 = mac(v18,v44,v13);
+    v34 = add(-1.0,v34);
+    v36 = mac(v17,v36,v16);
+    v42 = add(-1.0,v5);
+    v37 = mac(s45,v37,-v16);
+    v17 = lo != 0u ? 1.0 : 0.0;
+    v33 = mac(v7,v34,v13);
+    v15 = mul(v15,v36);
+    v18 = mac(v18,v42,v16);
+    v34 = add(-1.0,v37);
+    v46 = mac(v14,v29,v46);
+    v14 = mac(v28,v40,v32);
+    v46 = mac(v12,v17,v46);
+    v14 = mac(v33,v29,v14);
+    v15 = mac(v18,v28,v15);
+    v18 = mac(v7,v34,v16);
+    v28 = mul(v46,v46);
+    v12 = mac(v17,v13,v14);
+    v7 = mac(v29,v18,v15);
+    v28 = mac(v12,v12,v28);
+    v7 = mac(v16,v17,v7);
+    v15 = mul(s20,v76);
+    v16 = mul(s24,v76);
+    v14 = mul(s36,v76);
+    v13 = mac(v7,v7,v28);
+    v36 = mul(s20,v64);
+    v35 = mul(s24,v64);
+    v37 = mul(s36,v64);
+    { precise float r = inversesqrt(v13); v13 = r; }
+    v15 = mac(s21,v19,v15);
+    v16 = mac(s25,v19,v16);
+    v14 = mac(s37,v19,v14);
+    v18 = mac(s19,v20,-1.0);
+    v40 = mul(s20,v4);
+    v32 = mul(s24,v4);
+    v17 = mac(s38,v55,v14);
+    v14 = mul(s36,v4);
+    v20 = mul(v13,v46);
+    v28 = s23;
+    v29 = s27;
+    v33 = s39;
+    v15 = mac(s22,v55,v15);
+    v36 = mac(s21,v31,v36);
+    v16 = mac(s26,v55,v16);
+    v35 = mac(s25,v31,v35);
+    v37 = mac(s37,v31,v37);
+    v39 = mac(s20,v93,v28);
+    v38 = mul(v15,v18);
+    v4 = mac(s22,v53,v36);
+    v19 = mac(s19,v21,-1.0);
+    v31 = mul(v16,v18);
+    v21 = mac(s25,v26,v32);
+    v18 = mul(v17,v18);
+    v15 = mul(v15,v20);
+    v12 = mul(v13,v12);
+    v16 = mul(v16,v20);
+    v17 = mul(v17,v20);
+    v29 = mac(s24,v93,v29);
+    v33 = mac(s36,v93,v33);
+    v40 = mac(s21,v26,v40);
+    v35 = mac(s26,v53,v35);
+    v37 = mac(s38,v53,v37);
+    v14 = mac(s37,v26,v14);
+    v32 = mac(s25,v87,v29);
+    v22 = mac(s19,v22,-1.0);
+    v27 = mul(v13,v7);
+    v39 = mac(s21,v87,v39);
+    v33 = mac(s37,v87,v33);
+    v38 = mac(v19,v4,v38);
+    v40 = mac(s22,v6,v40);
+    v31 = mac(v19,v35,v31);
+    v21 = mac(s26,v6,v21);
+    v18 = mac(v19,v37,v18);
+    v19 = mac(s38,v6,v14);
+    v15 = mac(v12,v4,v15);
+    v16 = mac(v12,v35,v16);
+    v17 = mac(v12,v37,v17);
+    v13 = mac(v19,v22,v18);
+    v14 = mac(s19,v23,-1.0);
+    v18 = 0.0;
+    v20 = s41;
+    v23 = s33;
+    v26 = s34;
+    v28 = s29;
+    v29 = s30;
+    v30 = s31;
+    v39 = mac(s22,v83,v39);
+    v32 = mac(s26,v83,v32);
+    v33 = mac(s38,v83,v33);
+    v38 = mac(v22,v40,v38);
+    v31 = mac(v22,v21,v31);
+    v22 = s32;
+    v15 = mac(v27,v40,v15);
+    v16 = mac(v27,v21,v16);
+    v21 = s42;
+    v17 = mac(v27,v19,v17);
+    v19 = s40;
+    v27 = s28;
+    v0 = mul(v8,v0);
+    v0 = mac(v9,v1,v0);
+    v0 = mac(v10,v2,v0);
+    v0 = mac(v11,v3,v0);
+    p6 = vec4(v19,v20,v21,v18);
+    p5 = vec4(v22,v23,v26,v0);
+    p4 = vec4(v27,v28,v29,v30);
+    p3 = vec4(v39,v32,v33,v18);
+    p2 = vec4(v38,v31,v13,v14);
+    p1 = vec4(v15,v16,v17,v18);
+    p0 = vec4(v24,v25,v18,v18);
+}
+)";
+
+// Cloth: affine cloth transform, without a bone palette.
+constexpr const char* kHflashClothVs = R"(
+layout(location=6) out vec4 p6;
+uint H(float x) { return floatBitsToUint(x); }
+void main() {
+    float s0, s1, s2, s3, s4, s5, s6, s7;
+    float s8, s9, s10, s11, s12, s13, s14, s15;
+    float s16, s17, s18, s19, s20, s21, s22, s23;
+    float s24, s25, s26, s27, s28, s29, s30, s31;
+    float s32, s33, s34, s35, s36, s37, s38, s39;
+    float s40, s41, s42, s43, s44, s45, s46, s47;
+    float s48, s49, s50, s51, v0, v1, v2, v3;
+    float v4, v5, v6, v7, v8, v9, v10, v11;
+    float v12, v13, v14, v15, v16, v17, v18, v19;
+    float v20, v21, v22, v23, v24, v25, v26, v27;
+    float v28, v29, v30, v31, v32, v33, v34, v35;
+    float v36, v37, v38, v39, v40, v41, v42, v43;
+    uint lo = 0u, hi = 0u; bool cc = false;
+    { vec4 f = fetch(0u); v4 = f.x; v5 = f.y; v6 = f.z; v7 = f.w; }
+    { vec4 f = fetch(1u); v8 = f.x; v9 = f.y; v10 = f.z; v11 = f.w; }
+    { vec4 f = fetch(2u); v12 = f.x; v13 = f.y; v14 = f.z; v15 = f.w; }
+    { vec4 f = fetch(3u); v16 = f.x; v17 = f.y; v18 = f.z; v19 = f.w; }
+    hi = 0x7au;
+    s24 = F(472,0); s25 = F(472,4); s26 = F(472,8); s27 = F(472,12);
+    s16 = F(473,0); s17 = F(473,4); s18 = F(473,8); s19 = F(473,12); s20 = F(473,16); s21 = F(473,20); s22 = F(473,24); s23 = F(473,28);
+    s40 = F(475,0); s41 = F(475,4); s42 = F(475,8); s43 = F(475,12);
+    s0 = F(476,0);
+    v1 = s19;
+    v2 = s25;
+    v0 = s26;
+    v1 = add(s24,v1);
+    v2 = add(s23,v2);
+    v0 = add(s43,v0);
+    s14 = B(H(s0) & 0x80000u); cc = H(s14) != 0u;
+    cc = H(s14) != 0u;
+    v1 = mac(s16,v4,v1);
+    v2 = mac(s20,v4,v2);
+    v0 = mac(s40,v4,v0);
+    v24 = mac(s17,v5,v1);
+    v20 = mac(s21,v5,v2);
+    hi = cc ? 1u : 0u;
+    lo = H(s0) & 0x100000u; cc = lo != 0u;
+    cc = lo != 0u;
+    lo = cc ? 0u : 1u;
+    v0 = mac(s41,v5,v0);
+    lo = hi & lo; cc = lo != 0u;
+    v24 = mac(s18,v6,v24);
+    v20 = mac(s22,v6,v20);
+    v0 = mac(s42,v6,v0);
+    v30 = v24;
+    v28 = v20;
+    v27 = v0;
+    if (!cc) {
+    s0 = F(477,0); s1 = F(477,4); s2 = F(477,8); s3 = F(477,12);
+    v30 = sub(v24,s0);
+    v28 = sub(v20,s1);
+    v27 = sub(v0,s2);
+    }
+    cc = H(s14) != 0u;
+    if (cc) {
+    s0 = F(478,0); s1 = F(478,4); s2 = F(478,8); s3 = F(478,12);
+    v24 = add(s0,v24);
+    v20 = add(s1,v20);
+    v0 = add(s2,v0);
+    }
+    v26 = s17;
+    s44 = F(479,0); s45 = F(479,4); s46 = F(479,8); s47 = F(479,12);
+    s24 = F(480,0); s25 = F(480,4); s26 = F(480,8); s27 = F(480,12); s28 = F(480,16); s29 = F(480,20); s30 = F(480,24); s31 = F(480,28);
+    s19 = F(482,0);
+    lo = 0x40008102u;
+    v25 = s18;
+    v23 = mac(B(lo),v12,-1.0);
+    v22 = mac(B(lo),v8,-1.0);
+    v21 = mac(B(lo),v13,-1.0);
+    v19 = mac(B(lo),v9,-1.0);
+    v18 = mac(B(lo),v14,-1.0);
+    v1 = mac(B(lo),v10,-1.0);
+    v2 = mac(B(lo),v15,-1.0);
+    v3 = 0.0;
+    s32 = F(483,0); s33 = F(483,4); s34 = F(483,8); s35 = F(483,12); s36 = F(483,16); s37 = F(483,20); s38 = F(483,24); s39 = F(483,28);
+    s0 = F(485,0); s1 = F(485,4); s2 = F(485,8); s3 = F(485,12); s4 = F(485,16); s5 = F(485,20); s6 = F(485,24); s7 = F(485,28); s8 = F(485,32); s9 = F(485,36); s10 = F(485,40); s11 = F(485,44); s12 = F(485,48); s13 = F(485,52); s14 = F(485,56); s15 = F(485,60);
+    s48 = F(489,0); s49 = F(489,4); s50 = F(489,8); s51 = F(489,12);
+    v4 = s44;
+    v5 = s45;
+    v6 = s46;
+    v7 = s28;
+    v8 = s29;
+    v9 = s30;
+    v10 = s19;
+    v11 = s24;
+    v12 = s25;
+    v13 = s26;
+    v14 = s27;
+    v29 = mul(s32,v30);
+    v15 = mul(s36,v30);
+    v29 = mac(s33,v28,v29);
+    v34 = mul(s48,v30);
+    v31 = s3;
+    v33 = s7;
+    v32 = s11;
+    v35 = s15;
+    v29 = mac(s34,v27,v29);
+    v15 = mac(s37,v28,v15);
+    v30 = mac(s0,v29,v31);
+    v31 = mac(s8,v29,v32);
+    v15 = mac(s38,v27,v15);
+    v34 = mac(s49,v28,v34);
+    v28 = mac(s4,v29,v33);
+    v35 = mac(s12,v29,v35);
+    v30 = mac(s1,v15,v30);
+    v34 = mac(s50,v27,v34);
+    v28 = mac(s5,v15,v28);
+    v31 = mac(s9,v15,v31);
+    v35 = mac(s13,v15,v35);
+    v29 = mac(s2,v34,v30);
+    v28 = mac(s6,v34,v28);
+    v31 = mac(s10,v34,v31);
+    v35 = mac(s14,v34,v35);
+    gl_Position = vec4(v29,v28,v31,v35);
+    if (cb.c[455].z != 0u) gl_Position.z = (gl_Position.z+gl_Position.w)*0.5;
+    v30 = s32;
+    v27 = s36;
+    v15 = s48;
+    v30 = mul(s16,v30);
+    v27 = mul(s16,v27);
+    v33 = mul(s16,v15);
+    v32 = s33;
+    v29 = s37;
+    v28 = s49;
+    v43 = mul(s32,v26);
+    v34 = mac(s20,v29,v27);
+    v42 = mul(s36,v26);
+    v40 = mul(s48,v26);
+    v27 = s34;
+    v26 = s38;
+    v15 = s50;
+    v30 = mac(s20,v32,v30);
+    v33 = mac(s20,v28,v33);
+    v38 = mul(s32,v25);
+    v31 = mac(s40,v26,v34);
+    v39 = mul(s36,v25);
+    v25 = mul(s48,v25);
+    v34 = s35;
+    v36 = s39;
+    v37 = s51;
+    v30 = mac(s40,v27,v30);
+    v43 = mac(s21,v32,v43);
+    v42 = mac(s21,v29,v42);
+    v33 = mac(s40,v15,v33);
+    v40 = mac(s21,v28,v40);
+    v41 = mac(s32,v24,v34);
+    v34 = mac(s36,v24,v36);
+    v36 = mul(v30,v23);
+    v35 = mac(s22,v32,v38);
+    v32 = mul(v31,v23);
+    v38 = mul(v33,v23);
+    v23 = mul(v33,v22);
+    v37 = mac(s48,v24,v37);
+    v24 = mul(v30,v22);
+    v30 = mul(v31,v22);
+    v43 = mac(s41,v27,v43);
+    v42 = mac(s41,v26,v42);
+    v39 = mac(s22,v29,v39);
+    v40 = mac(s41,v15,v40);
+    v25 = mac(s22,v28,v25);
+    v22 = mac(v43,v21,v36);
+    v26 = mac(s42,v26,v39);
+    v15 = mac(s42,v15,v25);
+    v41 = mac(s33,v20,v41);
+    v34 = mac(s37,v20,v34);
+    v37 = mac(s49,v20,v37);
+    v20 = mac(s42,v27,v35);
+    v32 = mac(v21,v42,v32);
+    v38 = mac(v21,v40,v38);
+    v24 = mac(v19,v43,v24);
+    v30 = mac(v19,v42,v30);
+    v19 = mac(v40,v19,v23);
+    v41 = mac(s34,v0,v41);
+    v34 = mac(s38,v0,v34);
+    v37 = mac(s50,v0,v37);
+    v0 = mac(v15,v1,v19);
+    v22 = mac(v18,v20,v22);
+    v32 = mac(v18,v26,v32);
+    v38 = mac(v18,v15,v38);
+    v24 = mac(v1,v20,v24);
+    v30 = mac(v1,v26,v30);
+    p6 = vec4(v4,v5,v6,v3);
+    p5 = vec4(v7,v8,v9,v10);
+    p4 = vec4(v11,v12,v13,v14);
+    p3 = vec4(v41,v34,v37,v3);
+    p2 = vec4(v22,v32,v38,v2);
+    p1 = vec4(v24,v30,v0,v3);
+    p0 = vec4(v16,v17,v3,v3);
+}
+)";
+
+// ClothGore: affine cloth transform, without a bone palette.
+constexpr const char* kHflashClothGoreVs = R"(
+layout(location=6) out vec4 p6;
+uint H(float x) { return floatBitsToUint(x); }
+void main() {
+    float s0, s1, s2, s3, s4, s5, s6, s7;
+    float s8, s9, s10, s11, s12, s13, s14, s15;
+    float s16, s17, s18, s19, s20, s21, s22, s23;
+    float s24, s25, s26, s27, s28, s29, s30, s31;
+    float s32, s33, s34, s35, s36, s37, s38, s39;
+    float s40, s41, s42, s43, s44, s45, s46, s47;
+    float s48, s49, s50, s51, s52, s53, s54, s55;
+    float s56, s57, s58, s59, s60, v0, v1, v2;
+    float v3, v4, v5, v6, v7, v8, v9, v10;
+    float v11, v12, v13, v14, v15, v16, v17, v18;
+    float v19, v20, v21, v22, v23, v24, v25, v26;
+    float v27, v28, v29, v30, v31, v32, v33, v34;
+    float v35, v36, v37, v38;
+    uint lo = 0u, hi = 0u; bool cc = false;
+    { vec4 f = fetch(0u); v4 = f.x; v5 = f.y; v6 = f.z; v7 = f.w; }
+    { vec4 f = fetch(1u); v8 = f.x; v9 = f.y; v10 = f.z; v11 = f.w; }
+    { vec4 f = fetch(2u); v12 = f.x; v13 = f.y; v14 = f.z; v15 = f.w; }
+    { vec4 f = fetch(3u); v16 = f.x; v17 = f.y; v18 = f.z; v19 = f.w; }
+    { vec4 f = fetch(4u); v20 = f.x; v21 = f.y; v22 = f.z; v23 = f.w; }
+    { vec4 f = fetch(5u); v24 = f.x; v25 = f.y; v26 = f.z; v27 = f.w; }
+    { vec4 f = fetch(6u); v28 = f.x; v29 = f.y; v30 = f.z; v31 = f.w; }
+    { vec4 f = fetch(7u); v32 = f.x; v33 = f.y; v34 = f.z; v35 = f.w; }
+    hi = 0x100u;
+    v1 = B(bitfieldExtract(H(v20),1,13));
+    s16 = F(472,0); s17 = F(472,4); s18 = F(472,8); s19 = F(472,12); s20 = F(472,16); s21 = F(472,20); s22 = F(472,24); s23 = F(472,28);
+    s60 = B(0x3a83126fu);
+    lo = (s60 <= v32) ? 1u : 0u; hi = 0u;
+    v0 = B(H(v20) >> 19u);
+    v3 = lo != 0u ? 1.0 : 0.0;
+    lo = (s60 <= v33) ? 1u : 0u; hi = 0u;
+    { precise float r = float(H(v1)); v7 = r; }
+    v11 = B(bitfieldExtract(H(v24),1,13));
+    v18 = B(bitfieldExtract(H(v20),14,13));
+    v0 = B(0x1f00u & H(v0));
+    v1 = B(H(v21) >> 24u);
+    v2 = B(H(v24) >> 19u);
+    s14 = B(0x39800801u);
+    v22 = lo != 0u ? 1.0 : 0.0;
+    lo = (s60 <= v34) ? 1u : 0u; hi = 0u;
+    v7 = mac(s14,v7,-1.0);
+    { precise float r = float(H(v11)); v19 = r; }
+    v11 = B(bitfieldExtract(H(v28),1,13));
+    { precise float r = float(H(v18)); v18 = r; }
+    v2 = B(0x1f00u & H(v2));
+    s8 = F(474,0); s9 = F(474,4); s10 = F(474,8); s11 = F(474,12);
+    s24 = F(475,0); s25 = F(475,4); s26 = F(475,8); s27 = F(475,12); s28 = F(475,16); s29 = F(475,20); s30 = F(475,24); s31 = F(475,28);
+    s48 = F(477,0); s49 = F(477,4); s50 = F(477,8); s51 = F(477,12);
+    s0 = F(478,0);
+    v23 = add(s20,v32);
+    v23 = sat(add(-1.0,v23));
+    v26 = add(s21,v33);
+    v38 = mul(v3,v23);
+    v27 = sat(add(-1.0,v26));
+    v26 = add(s22,v34);
+    v32 = B(bitfieldExtract(H(v24),14,13));
+    v3 = B(H(v25) >> 24u);
+    v31 = B(H(v28) >> 19u);
+    v36 = lo != 0u ? 1.0 : 0.0;
+    lo = (s60 <= v35) ? 1u : 0u; hi = 0u;
+    v37 = sat(add(-1.0,v26));
+    { precise float r = float(H(v11)); v30 = r; }
+    v23 = mac(s14,v18,-1.0);
+    { precise float r = float(H(v32)); v33 = r; }
+    v11 = B(0x1f00u & H(v31));
+    v18 = B(H(v29) >> 24u);
+    v38 = mac(v27,v22,v38);
+    v27 = add(s23,v35);
+    v35 = mul(s16,v7);
+    v22 = mac(s14,v19,-1.0);
+    v19 = B(bitfieldExtract(H(v28),14,13));
+    v32 = lo != 0u ? 1.0 : 0.0;
+    v0 = B(H(v1) + H(v0));
+    { precise float r = float(H(v0)); v0 = r; }
+    v3 = B(H(v3) + H(v2));
+    v1 = sat(add(-1.0,v27));
+    v26 = mac(s14,v30,-1.0);
+    v2 = mul(s16,v23);
+    v27 = mac(s14,v33,-1.0);
+    { precise float r = float(H(v19)); v19 = r; }
+    v30 = mac(s14,v0,-1.0);
+    { precise float r = float(H(v3)); v0 = r; }
+    v18 = B(H(v18) + H(v11));
+    v38 = mac(v37,v36,v38);
+    v35 = mac(s17,v22,v35);
+    v31 = mac(s14,v19,-1.0);
+    v11 = mul(s16,v30);
+    { precise float r = float(H(v18)); v19 = r; }
+    v34 = s27;
+    v18 = s9;
+    v38 = sat(mac(v1,v32,v38));
+    v32 = mac(s14,v0,-1.0);
+    v1 = s10;
+    v35 = mac(s18,v26,v35);
+    v2 = mac(s17,v27,v2);
+    v0 = mac(v38,v35,v4);
+    v33 = add(s8,v34);
+    v3 = mac(s17,v32,v11);
+    v4 = mac(s14,v19,-1.0);
+    v18 = add(s31,v18);
+    v19 = add(s51,v1);
+    s8 = B(H(s0) & 0x80000u); cc = H(s8) != 0u;
+    v2 = mac(s18,v31,v2);
+    v11 = mac(s24,v0,v33);
+    v1 = mac(v38,v2,v5);
+    cc = H(s8) != 0u;
+    v3 = mac(s18,v4,v3);
+    v18 = mac(s28,v0,v18);
+    v19 = mac(s48,v0,v19);
+    hi = cc ? 1u : 0u;
+    lo = H(s0) & 0x100000u; cc = lo != 0u;
+    cc = lo != 0u;
+    lo = cc ? 0u : 1u;
+    v11 = mac(s25,v1,v11);
+    v6 = mac(v3,v38,v6);
+    v18 = mac(s29,v1,v18);
+    v19 = mac(s49,v1,v19);
+    v2 = mac(s26,v6,v11);
+    v1 = mac(s30,v6,v18);
+    v0 = mac(s50,v6,v19);
+    lo = hi & lo; cc = lo != 0u;
+    v19 = v2;
+    v18 = v1;
+    v11 = v0;
+    if (!cc) {
+    s0 = F(479,0); s1 = F(479,4); s2 = F(479,8); s3 = F(479,12);
+    v19 = sub(v2,s0);
+    v18 = sub(v1,s1);
+    v11 = sub(v0,s2);
+    }
+    cc = H(s8) != 0u;
+    if (cc) {
+    s0 = F(480,0); s1 = F(480,4); s2 = F(480,8); s3 = F(480,12);
+    v2 = add(s0,v2);
+    v1 = add(s1,v1);
+    v0 = add(s2,v0);
+    }
+    v5 = mul(v7,v7);
+    v6 = mul(v22,v22);
+    v7 = mul(v26,v26);
+    v5 = mac(v23,v23,v5);
+    v6 = mac(v27,v27,v6);
+    v23 = mac(v31,v31,v7);
+    v5 = mac(v30,v30,v5);
+    v6 = mac(v32,v32,v6);
+    { precise float r = sqrt(v5); v5 = r; }
+    { precise float r = sqrt(v6); v22 = r; }
+    v23 = mac(v4,v4,v23);
+    v4 = add(v5,v22);
+    { precise float r = sqrt(v23); v6 = r; }
+    v4 = add(v4,v6);
+    v26 = B(0xffu & H(v21));
+    v23 = B(1u & H(v28));
+    s51 = F(481,0);
+    v7 = B(1u & H(v20));
+    v20 = B(1u & H(v24));
+    { precise float r = float(H(v20)); v24 = r; }
+    v20 = add(B(0x3a83126fu),v4);
+    { precise float r = 1.0 / v20; v31 = r; }
+    { precise float r = float(H(v7)); v7 = r; }
+    v7 = mul(s16,v7);
+    s27 = B(0x40008102u);
+    lo = (s60 <= v7) ? 1u : 0u; hi = 0u;
+    v4 = mac(s27,v8,-1.0);
+    v8 = mul(s17,v24);
+    { precise float r = float(H(v26)); v7 = r; }
+    { precise float r = float(H(v23)); v26 = r; }
+    v32 = mul(s18,v26);
+    v24 = B(0xffu & H(v25));
+    v23 = B(bitfieldExtract(H(v21),8,8));
+    s31 = B(0x3c010204u);
+    v20 = mul(s16,v5);
+    v7 = mac(s31,v7,-v4);
+    s32 = F(482,0); s33 = F(482,4); s34 = F(482,8); s35 = F(482,12); s36 = F(482,16); s37 = F(482,20); s38 = F(482,24); s39 = F(482,28);
+    s0 = F(484,0); s1 = F(484,4); s2 = F(484,8); s3 = F(484,12); s4 = F(484,16); s5 = F(484,20); s6 = F(484,24); s7 = F(484,28); s8 = F(484,32); s9 = F(484,36); s10 = F(484,40); s11 = F(484,44); s12 = F(484,48); s13 = F(484,52); s14 = F(484,56); s15 = F(484,60);
+    s52 = F(488,0); s53 = F(488,4); s54 = F(488,8); s55 = F(488,12);
+    s56 = F(489,0); s57 = F(489,4); s58 = F(489,8); s59 = F(489,12);
+    s40 = F(490,0); s41 = F(490,4); s42 = F(490,8); s43 = F(490,12); s44 = F(490,16); s45 = F(490,20); s46 = F(490,24); s47 = F(490,28);
+    { precise float r = float(H(v24)); v24 = r; }
+    v26 = B(0xffu & H(v29));
+    v5 = mac(s27,v9,-1.0);
+    { precise float r = float(H(v23)); v9 = r; }
+    v30 = B(bitfieldExtract(H(v25),8,8));
+    v27 = B(bitfieldExtract(H(v21),16,8));
+    v23 = mul(v20,v31);
+    v20 = lo != 0u ? 1.0 : 0.0;
+    lo = (s60 <= v8) ? 1u : 0u; hi = 0u;
+    v8 = mul(s17,v22);
+    v28 = add(-1.0,v7);
+    v7 = mul(s16,v38);
+    v21 = lo != 0u ? 1.0 : 0.0;
+    v3 = mac(s31,v24,-v4);
+    lo = (s60 <= v32) ? 1u : 0u; hi = 0u;
+    v32 = mul(s18,v6);
+    v22 = mac(s31,v9,-v5);
+    v24 = B(bitfieldExtract(H(v29),8,8));
+    v10 = mac(s27,v10,-1.0);
+    v35 = mul(s36,v19);
+    v33 = s11;
+    v36 = s15;
+    v34 = s7;
+    v35 = mac(s37,v18,v35);
+    v35 = mac(s38,v11,v35);
+    v9 = B(bitfieldExtract(H(v25),16,8));
+    v25 = mul(v8,v31);
+    { precise float r = float(H(v24)); v24 = r; }
+    { precise float r = float(H(v9)); v8 = r; }
+    v6 = mul(v25,v21);
+    v25 = mul(s32,v19);
+    v25 = mac(s33,v18,v25);
+    v19 = mul(s52,v19);
+    v25 = mac(s34,v11,v25);
+    v19 = mac(s53,v18,v19);
+    v18 = mac(s4,v25,v34);
+    v33 = mac(s8,v25,v33);
+    v36 = mac(s12,v25,v36);
+    v11 = mac(s54,v11,v19);
+    v18 = mac(s5,v35,v18);
+    v33 = mac(s9,v35,v33);
+    v36 = mac(s13,v35,v36);
+    v18 = mac(s6,v11,v18);
+    v33 = mac(s10,v11,v33);
+    v36 = mac(s14,v11,v36);
+    v34 = mul(s17,v38);
+    v19 = lo != 0u ? 1.0 : 0.0;
+    v9 = mul(v32,v31);
+    v32 = s3;
+    v32 = mac(s0,v25,v32);
+    v25 = mac(s1,v35,v32);
+    v25 = mac(s2,v11,v25);
+    gl_Position = vec4(v25,v18,v33,v36);
+    if (cb.c[455].z != 0u) gl_Position.z = (gl_Position.z+gl_Position.w)*0.5;
+    { precise float r = float(H(v26)); v31 = r; }
+    { precise float r = float(H(v30)); v26 = r; }
+    { precise float r = float(H(v27)); v32 = r; }
+    v11 = mul(v23,v20);
+    v23 = mac(v7,v28,v4);
+    v27 = add(-1.0,v3);
+    v28 = mac(s31,v31,-v4);
+    v30 = add(v20,v21);
+    v31 = add(-1.0,v22);
+    v26 = mac(s31,v26,-v5);
+    v32 = mac(s31,v32,-v10);
+    v20 = B(bitfieldExtract(H(v29),16,8));
+    v21 = mul(v11,v23);
+    v23 = mac(v34,v27,v4);
+    v22 = add(-1.0,v28);
+    v3 = mul(s18,v38);
+    v27 = add(v30,v19);
+    v28 = mac(v7,v31,v5);
+    v26 = add(-1.0,v26);
+    v24 = mac(s31,v24,-v5);
+    v30 = add(-1.0,v32);
+    v8 = mac(s31,v8,-v10);
+    { precise float r = float(H(v20)); v20 = r; }
+    v29 = mac(v6,v23,v21);
+    v9 = mul(v9,v19);
+    v19 = mac(v3,v22,v4);
+    lo = (-v27 >= 0.0) ? 1u : 0u; hi = 0u;
+    v21 = mul(v11,v28);
+    v23 = mac(v34,v26,v5);
+    v24 = add(-1.0,v24);
+    v26 = mac(v7,v30,v10);
+    v8 = add(-1.0,v8);
+    v20 = mac(s31,v20,-v10);
+    v7 = lo != 0u ? 1.0 : 0.0;
+    v22 = mac(v3,v24,v5);
+    v20 = add(-1.0,v20);
+    v29 = mac(v19,v9,v29);
+    v19 = mul(v11,v26);
+    v11 = mac(v34,v8,v10);
+    v21 = mac(v23,v6,v21);
+    v8 = mac(v7,v4,v29);
+    v21 = mac(v22,v9,v21);
+    v19 = mac(v11,v6,v19);
+    v11 = mac(v3,v20,v10);
+    v20 = mul(v8,v8);
+    v4 = mac(v7,v5,v21);
+    v19 = mac(v11,v9,v19);
+    v3 = mac(v7,v10,v19);
+    v9 = s32;
+    v6 = s52;
+    v7 = s36;
+    v20 = mac(v4,v4,v20);
+    v9 = mul(s24,v9);
+    v21 = mul(s24,v7);
+    v28 = mul(s24,v6);
+    v5 = mac(v3,v3,v20);
+    v19 = s33;
+    v10 = s53;
+    v11 = s37;
+    v7 = s25;
+    v20 = mac(s28,v19,v9);
+    v32 = mul(s32,v7);
+    v22 = mac(s28,v11,v21);
+    v31 = mul(s36,v7);
+    v24 = mul(s52,v7);
+    { precise float r = inversesqrt(v5); v5 = r; }
+    v9 = s34;
+    v6 = s54;
+    v7 = s38;
+    v23 = s26;
+    v28 = mac(s28,v10,v28);
+    v29 = mac(s48,v9,v20);
+    v21 = mac(s27,v12,-1.0);
+    v30 = mul(s32,v23);
+    v12 = mac(s48,v7,v22);
+    v27 = mul(s36,v23);
+    v20 = mac(s48,v6,v28);
+    v34 = mac(s29,v10,v24);
+    v28 = mul(s52,v23);
+    v22 = mul(v5,v8);
+    v24 = s39;
+    v23 = s35;
+    v26 = s55;
+    v32 = mac(s29,v19,v32);
+    v31 = mac(s29,v11,v31);
+    v8 = mac(s32,v2,v23);
+    v23 = mac(s36,v2,v24);
+    v13 = mac(s27,v13,-1.0);
+    v24 = mac(s30,v19,v30);
+    v19 = mul(v12,v21);
+    v30 = mac(s49,v6,v34);
+    v4 = mul(v5,v4);
+    v12 = mul(v12,v22);
+    v26 = mac(s52,v2,v26);
+    v2 = mul(v29,v21);
+    v21 = mul(v20,v21);
+    v32 = mac(s49,v9,v32);
+    v31 = mac(s49,v7,v31);
+    v27 = mac(s30,v11,v27);
+    v11 = mul(v20,v22);
+    v28 = mac(s30,v10,v28);
+    v10 = mul(v29,v22);
+    v8 = mac(s33,v1,v8);
+    v23 = mac(s37,v1,v23);
+    v26 = mac(s53,v1,v26);
+    v1 = mac(v32,v13,v2);
+    v24 = mac(s50,v9,v24);
+    v9 = mac(s27,v14,-1.0);
+    v19 = mac(v13,v31,v19);
+    v27 = mac(s50,v7,v27);
+    v7 = mac(v31,v4,v12);
+    v21 = mac(v13,v30,v21);
+    v28 = mac(s50,v6,v28);
+    v6 = mul(v5,v3);
+    v10 = mac(v4,v32,v10);
+    v11 = mac(v4,v30,v11);
+    v2 = mac(s34,v0,v8);
+    v3 = mac(s38,v0,v23);
+    v5 = mac(v27,v9,v19);
+    v8 = mac(v28,v9,v21);
+    v12 = s57;
+    v13 = s58;
+    v14 = s44;
+    v4 = s46;
+    v19 = s51;
+    v20 = s40;
+    v21 = s41;
+    v22 = s42;
+    v23 = s43;
+    v26 = mac(s54,v0,v26);
+    v0 = mac(v24,v9,v1);
+    v9 = mac(s27,v15,-1.0);
+    v1 = mac(v24,v6,v10);
+    v10 = 0.0;
+    v15 = s45;
+    v7 = mac(v6,v27,v7);
+    v6 = mac(v28,v6,v11);
+    v11 = s56;
+    p6 = vec4(v11,v12,v13,v10);
+    p5 = vec4(v14,v15,v4,v19);
+    p4 = vec4(v20,v21,v22,v23);
+    p3 = vec4(v2,v3,v26,v10);
+    p2 = vec4(v0,v5,v8,v9);
+    p1 = vec4(v1,v7,v6,v10);
+    p0 = vec4(v16,v17,v10,v10);
+}
+)";
+
+int hflashVariant(const Draw& d) {
+    if (!d.vsName) return -1;
+    const char* names[] = {"vs_hflash_edge_ex.vso", "vs_hflash_edge_ex[gore].vso",
+        "vs_hflash_edge_ex[gore][wrinkle].vso", "vs_hflash_edge_ex_cloth.vso",
+        "vs_hflash_edge_ex_cloth[gore].vso"};
+    for (int i = 0; i < 5; ++i) if (*d.vsName == names[i]) return i;
+    return -1;
+}
+
+// Only new sources extend the fetch bindings. Keep hflashVsSource byte-identical.
+std::string hflashVariantVsSource(int variant) {
+    std::string shared = kVs;
+    shared.resize(shared.find("void main()"));
+    shared.replace(shared.find("449 + int(b)"), 12, "462 + int(b)");
+    shared.replace(shared.find("    default: return v5.w[i];"), 28,
+        "    case 5u: return v5.w[i];\n"
+        "    case 6u: return v6.w[i];\n"
+        "    case 7u: return v7.w[i];\n"
+        "    case 8u: return v8.w[i];\n"
+        "    default: return v9.w[i];");
+    const char* extra = R"(
+layout(set=0,binding=11,std430) readonly buffer VBuf6 { uint w[]; } v6;
+layout(set=0,binding=12,std430) readonly buffer VBuf7 { uint w[]; } v7;
+layout(set=0,binding=13,std430) readonly buffer VBuf8 { uint w[]; } v8;
+layout(set=0,binding=14,std430) readonly buffer VBuf9 { uint w[]; } v9;
+)";
+    return std::string(kHeader) + extra + shared +
+        (variant <= 2 ? kHflashGoreVs : variant == 3 ? kHflashClothVs : kHflashClothGoreVs);
+}
+
+// PS 0x53c41a500: composed through contracted(), so neither the arithmetic
+// helpers nor this body introduce precise. Export uses GLSL packHalf2x16.
+constexpr const char* kHflashFs = R"(
+layout(set=0,binding=8) uniform sampler2D tex[15];
+layout(location=0) in vec4 a0;
+layout(location=1) in vec4 a1;
+layout(location=2) in vec4 a2;
+layout(location=3) in vec4 a3;
+layout(location=4) in vec4 a4;
+layout(location=5) in vec4 a5;
+layout(location=6) in vec4 a6;
+layout(location=0) out vec4 o0;
+void main() {
+    vec2 nxy = texture(tex[0],a0.xy*cf(441).xy).xy;
+    float mask = texture(tex[4],a0.xy*cf(443).xy).a;
+    vec3 N = a1.xyz, T = a2.xyz;
+    float by = mac(T.z,-N.x,mul(N.z,T.x));
+    by = mul(a2.w,by);
+    float bx = mac(T.y,-N.z,mul(N.y,T.z));
+    bx = mul(a2.w,bx);
+    float bz = mac(T.x,-N.y,mul(N.x,T.y));
+    bz = mul(a2.w,bz);
+    float viewLength = inversesqrt(D3(a3.xyz,a3.xyz));
+    float nx = mac(2.0,nxy.x,-1.0), ny = mac(2.0,nxy.y,-1.0);
+    vec3 n = mul(T,nx);
+    n = mac(ny,vec3(bx,by,bz),n);
+    float nz = sqrt(sat(sub(1.0,mac(ny,ny,mul(nx,nx)))));
+    n = mac(nz,N,n);
+    float normalLength = inversesqrt(D3(n,n));
+    float facing = mul(a3.x,n.x);
+    facing = mac(a3.y,n.y,facing);
+    facing = mac(n.z,a3.z,facing);
+    facing = mul(normalLength,facing);
+    float rim = mac(-abs(viewLength),abs(facing),1.0);
+    rim = exp2(mul(log2(abs(rim)),a4.x));
+    float amount = sat(mac(sub(a4.z,a4.y),rim,a4.y));
+    vec3 color = mac(amount,sub(a5.xyz,a6.xyz),a6.xyz);
+    float alpha = mul(a4.w,a5.w);
+    float scale = mul(a5.w,mask);
+    color = mul(scale,color);
+    alpha = mul(alpha,mask);
+    if (has(U(Flags,0),0x800000u)) {
+        vec4 blend = F4(View,0x230);
+        color = mac(blend.w,color,blend.rgb);
+        color = mac(-blend.rgb,blend.w,color);
+        alpha = mul(blend.w,alpha);
+    }
+    vec4 v = vec4(color,alpha);
+    v = vec4(unpackHalf2x16(packHalf2x16(v.xy)),
+             unpackHalf2x16(packHalf2x16(v.zw)));
+    uint s = cb.c[455].x;
+    o0 = vec4(v[s&3u],v[(s>>2)&3u],v[(s>>4)&3u],v[(s>>6)&3u]);
 }
 )";
 
@@ -3742,18 +5050,57 @@ public:
     bool draw(int role, const Draw& d, Gpu& gpu) override {
         if (role < 1 || role > kVariantCount) return false;
         const Variant& var = kVariants[role - 1];
+        const bool hflash = role == kHflashRole;
+        static const bool hflashOn = [] {
+            const char* e = std::getenv("LPN_CHARACTER_HFLASH");
+            return !e || e[0] != '0';
+        }();
+        if (hflash && !hflashOn) return decline(role, "LPN_CHARACTER_HFLASH=0");
         if (var.unmatched && !d.compareCopy)
             return decline(role, "not yet matched (drawn into compare copies only)");
         const bool alternate = d.vsName && var.alternateVs && named(*d.vsName, var.alternateVs);
-        const auto vsLoads = alternate ? var.alternateVsLoads : var.vsLoads;
-        if (!d.vsName || ((role == kEyeO1dRole || role == kEyeRefRole) ? *d.vsName != var.vs
+        const int flashVariant = hflash ? hflashVariant(d) : 0;
+        const bool flashCloth = hflash && flashVariant >= 3;
+        const auto vsLoads = hflash && flashVariant > 0
+            ? (flashVariant <= 2 ? std::span<const Load>(kVsHflashGore)
+               : flashVariant == 3 ? std::span<const Load>(kVsHflashCloth)
+                                   : std::span<const Load>(kVsHflashClothGore))
+            : alternate ? var.alternateVsLoads : var.vsLoads;
+        if (!d.vsName || (hflash ? flashVariant < 0 : (role == kEyeO1dRole || role == kEyeRefRole) ? *d.vsName != var.vs
                                               : (!named(*d.vsName, var.vs) && !alternate)))
+        {
+            if (hflash) { // which other VS the edge flash comes with (one log line each)
+                static thread_local std::string why;
+                why = "another vertex shader: " + (d.vsName ? *d.vsName : std::string("?"));
+                return decline(role, why.c_str());
+            }
             return decline(role, "another vertex shader");
+        }
         if (d.upscaler) return decline(role, "an upscaler is on");
         if (d.pixelPositions) return decline(role, "positions in pixels");
         if (d.depthBias) return decline(role, "a polygon offset");
-        if (d.colorCount != 2 || !d.color[0].view || !d.color[1].view || !d.depth.view)
-            return decline(role, "not two colour targets with depth");
+        const uint32_t colorCount = hflash ? 1 : 2;
+        if (d.colorCount != colorCount || !d.color[0].view ||
+            (!hflash && !d.color[1].view) || !d.depth.view)
+            return decline(role, hflash ? "not one colour target with depth" :
+                                         "not two colour targets with depth");
+        bool verifiedFlash = hflash && flashVariant == 0;
+        if (hflash) {
+            const auto& b = d.blendState[0];
+            const auto& z = d.depthStencil;
+            if (d.color[0].format != VK_FORMAT_R8G8B8A8_UNORM || d.writeMask != 0x7)
+                return decline(role, "not the RGB hflash target");
+            verifiedFlash = verifiedFlash && b.blendEnable &&
+                b.srcColorBlendFactor == VK_BLEND_FACTOR_ONE &&
+                b.dstColorBlendFactor == VK_BLEND_FACTOR_ONE && b.colorBlendOp == VK_BLEND_OP_ADD &&
+                b.srcAlphaBlendFactor == VK_BLEND_FACTOR_ONE &&
+                b.dstAlphaBlendFactor == VK_BLEND_FACTOR_ONE && b.alphaBlendOp == VK_BLEND_OP_ADD;
+            if (!z.depthTestEnable || z.depthWriteEnable || z.depthCompareOp != VK_COMPARE_OP_LESS_OR_EQUAL ||
+                z.stencilTestEnable || z.depthBoundsTestEnable)
+                return decline(role, "not the hflash scene depth test");
+            // Every VS, blend and layout matched in Fwha's compare run (~14,000 draws within 1/255).
+            (void)verifiedFlash;
+        }
         if (d.instances != 1) return decline(role, "instanced");
         if (d.primitive != 4) return decline(role, "not a triangle list");
         if (d.indexed && (!d.index.buffer ||
@@ -3799,31 +5146,47 @@ public:
         if (vsCountValue > 1 || psCountValue > 1.0f)
             return decline(role, "more than one deformation entry");
 
-        // The first six fetch slots keep their established bindings; SKIN_TT adds two.
-        // VSV[0x20] is deliberately found separately by its first use PC.
+        // Slots are fetch destinations v[4 + 4*slot]. Cloth has no bone palette;
+        // gore adds three packed dword pairs and a four-component control input.
         const bool skinTt = role == kSkinTtRole;
         const bool eyeO1d = role == kEyeO1dRole || role == kEyeRefRole;
-        const int inputCount = skinTt ? 8 : eyeO1d ? 5 : 6;
-        const VertexBuffer* slot[8] = {};
+        const int inputCount = hflash && flashVariant > 0
+            ? (flashVariant <= 2 ? 10 : flashVariant == 3 ? 4 : 8)
+            : skinTt ? 8 : eyeO1d ? 5 : 6;
+        const VertexBuffer* slot[10] = {};
         const VertexBuffer* palette = nullptr;
+        const VertexBuffer* flashWeights = nullptr;
         for (const VertexBuffer& v : d.vertex) {
             if (v.slot >= 0 && v.slot < inputCount && v.components) {
                 if (slot[v.slot]) return decline(role, "duplicate vertex input");
                 slot[v.slot] = &v;
-            } else if (v.slot < 0 && v.pc == 0x74) {
+            } else if (hflash && !flashCloth && v.slot < 0 &&
+                       v.pc == (flashVariant ? 0x4a8u : 0x310u)) {
+                if (flashWeights) return decline(role, "ambiguous flash weights");
+                flashWeights = &v;
+            } else if (!flashCloth && v.slot < 0 &&
+                       v.pc == (hflash ? (flashVariant ? 0x9cu : 0x7cu) : 0x74u)) {
                 if (palette) return decline(role, "ambiguous palette");
                 palette = &v;
             }
         }
         const uint32_t used[] = {3, 4, 4, role == 1 || skinTt ? 4u : 3u,
                                  eyeO1d ? 2u : 4u, skinTt ? 4u : 2u, 4, 2};
+        const uint32_t goreUsed[] = {3,4,4,3,4,2,2,2,2,4};
+        const uint32_t clothUsed[] = {3,3,4,2,2,2,2,4};
+        const bool newFlash = hflash && flashVariant > 0;
         for (int i = 0; i < inputCount; ++i) {
             const VertexBuffer* v = slot[i];
             if (!v) return decline(role, "a vertex input missing");
-            bool plain = v->components >= used[i] && formatComponents(v->dfmt) >= used[i];
-            for (uint32_t j = 0; j < used[i]; ++j)
+            const uint32_t components = newFlash ? (flashCloth ? clothUsed[i] : goreUsed[i]) : used[i];
+            const bool packed = newFlash && (flashCloth ? i >= 4 && i <= 6 : i >= 6 && i <= 8);
+            const bool integer = packed || (!flashCloth && i == 2);
+            bool plain = v->components >= components && formatComponents(v->dfmt) >= components;
+            // Gore packs bits across two dwords; numerical conversion would corrupt them.
+            if (packed && (v->nfmt != 4 || (v->dfmt != 11 && v->dfmt != 14))) plain = false;
+            for (uint32_t j = 0; j < components; ++j)
                 plain = plain && ((v->dstSel >> (3 * j)) & 7) == 4 + j;
-            if (!plain || !decodable(*v, i == 2)) {
+            if (!plain || !decodable(*v, integer)) {
                 char why[144];
                 std::snprintf(why, sizeof why,
                               "input %d: dfmt %u nfmt %u stride %u sel 0x%x components %u index v%u",
@@ -3832,17 +5195,25 @@ public:
             }
             const uint64_t offset = uint64_t(v->data.byteOffset) + v->offset;
             if (offset > UINT32_MAX) return decline(role, "a vertex offset overflow");
-            const uint32_t at = i < 6 ? cFetch + i : cFetchExtra + i - 6;
+            const uint32_t at = newFlash ? cHflashFetch + i : i < 6 ? cFetch + i : cFetchExtra + i - 6;
             c[at][0] = uint32_t(offset / 4);
             c[at][1] = v->stride / 4;
             c[at][2] = v->dfmt | v->nfmt << 4;
         }
-        if (!palette || !palette->data.buffer) return decline(role, "no palette at vertex PC 0x74");
-        // The typed instruction explicitly selects float4. Its element index
-        // addressing is equivalent to 48*index+16*r only for a 16-byte stride.
-        if (palette->stride != 16 || palette->offset || palette->data.byteOffset % 4)
-            return decline(role, "a palette address layout it does not read exactly");
-        c[cPalette][0] = palette->data.byteOffset / 4;
+        if (!flashCloth) {
+            if (!palette || !palette->data.buffer) return decline(role, "no palette at vertex PC 0x74");
+            // The typed instruction explicitly selects float4. Its element index
+            // addressing is equivalent to 48*index+16*r only for a 16-byte stride.
+            if (palette->stride != 16 || palette->offset || palette->data.byteOffset % 4)
+                return decline(role, "a palette address layout it does not read exactly");
+            c[cPalette][0] = palette->data.byteOffset / 4;
+        }
+        if (hflash && !flashCloth) {
+            if (!flashWeights || !flashWeights->data.buffer || flashWeights->stride != 16 ||
+                flashWeights->offset || flashWeights->data.byteOffset % 4)
+                return decline(role, "no exact flash-weight palette");
+            c[cFetchExtra][0] = flashWeights->data.byteOffset / 4;
+        }
 
         std::array<VkDescriptorImageInfo, kTextures> images{};
         for (int t = 0; t < kTextures; ++t) {
@@ -3869,7 +5240,7 @@ public:
                 return decline(role, "a scaled cube texture");
             cube = {x->sampler,x->view,VK_IMAGE_LAYOUT_GENERAL};
         }
-        for (int i = 0; i < 2; ++i) {
+        for (uint32_t i = 0; i < colorCount; ++i) {
             int32_t sw[4];
             swizzle(d.color[i], sw);
             c[cOut][i] = uint32_t(sw[0] | sw[1] << 2 | sw[2] << 4 | sw[3] << 6);
@@ -3881,27 +5252,35 @@ public:
         if (!gpu.upload(c, sizeof c, constants)) return decline(role, "no room for constants");
         const VkPipeline pipe = pipeline(gpu, role, d);
         if (!pipe) return decline(role, "no pipeline");
-        if (kCompareOn) describe(c, slot, *palette, d);
+        if (kCompareOn) describe(c, slot, palette ? *palette : *slot[0], d);
         if (!logged_[role].exchange(true))
             std::fprintf(stderr, "[native] character: drawing %s natively\n", var.ps);
 
-        std::array<VkDescriptorBufferInfo, 10> buffers{};
+        std::array<VkDescriptorBufferInfo, 13> buffers{};
         for (int i = 0; i < 6; ++i) {
             const auto* v = slot[i < inputCount ? i : 0];
             buffers[i] = {v->data.buffer, v->data.offset, v->data.range};
         }
-        buffers[6] = {palette->data.buffer, palette->data.offset, palette->data.range};
+        const auto* boneBuffer = palette ? palette : slot[0];
+        buffers[6] = {boneBuffer->data.buffer, boneBuffer->data.offset, boneBuffer->data.range};
         buffers[7] = {constants.buffer, constants.offset, constants.range};
         if (skinTt)
             for (int i = 6; i < 8; ++i)
                 buffers[i + 2] = {slot[i]->data.buffer, slot[i]->data.offset, slot[i]->data.range};
+        if (hflash && !flashCloth)
+            buffers[8] = {flashWeights->data.buffer, flashWeights->data.offset, flashWeights->data.range};
+        if (newFlash)
+            for (int i = 6; i < 10; ++i) {
+                const auto* v = slot[i < inputCount ? i : 0];
+                buffers[9 + i - 6] = {v->data.buffer, v->data.offset, v->data.range};
+            }
         const VkViewport viewport = d.vkViewport;
         const VkRect2D scissor{{d.scissor[0], d.scissor[1]},
                               {uint32_t(d.scissor[2]), uint32_t(d.scissor[3])}};
         std::array<uint32_t, 6> st;
         for (int i = 0; i < 2; ++i) st[i * 3] = d.stencilRef[i], st[i * 3 + 1] = d.stencilCompare[i], st[i * 3 + 2] = d.stencilWrite[i];
-        gpu.beginRendering(d.color, 2, d.depth, d.hasStencil);
-        gpu.record([pipe, layout = layout_, buffers, images, cube, skinTt, viewport, scissor,
+        gpu.beginRendering(d.color, colorCount, d.depth, d.hasStencil);
+        gpu.record([pipe, layout = layout_, buffers, images, cube, skinTt, hflash, flashCloth, newFlash, viewport, scissor,
                     index = d.index, firstIndex = d.firstIndex, indexed = d.indexed,
                     indexType = d.indexType, count = d.count, st, bc = std::to_array(d.blendConstants),
                     pushSet = gpu.pushDescriptorSet()](VkCommandBuffer cmd) {
@@ -3915,7 +5294,7 @@ public:
             }
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             vkCmdSetScissor(cmd, 0, 1, &scissor);
-            VkWriteDescriptorSet writes[12]{};
+            VkWriteDescriptorSet writes[16]{};
             for (uint32_t i = 0; i < 8; ++i) {
                 writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 writes[i].dstBinding = i;
@@ -3936,8 +5315,8 @@ public:
                 writes[9].pImageInfo = &cube;
             }
             uint32_t writeCount = cube.imageView ? 10 : 9;
-            if (skinTt) {
-                for (uint32_t i = 0; i < 2; ++i) {
+            if (skinTt || (hflash && !flashCloth)) {
+                for (uint32_t i = 0; i < (hflash ? 1u : 2u); ++i) {
                     auto& w = writes[writeCount++];
                     w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                     w.dstBinding = 10 + i;
@@ -3946,6 +5325,15 @@ public:
                     w.pBufferInfo = &buffers[8 + i];
                 }
             }
+            if (newFlash)
+                for (int i = 6; i < 10; ++i) {
+                    auto& w = writes[writeCount++];
+                    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    w.dstBinding = 11 + i - 6;
+                    w.descriptorCount = 1;
+                    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    w.pBufferInfo = &buffers[9 + i - 6];
+                }
             pushSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, writeCount, writes);
             if (indexed) {
                 vkCmdBindIndexBuffer(cmd, index.buffer, index.offset + index.byteOffset, indexType);
@@ -4088,7 +5476,8 @@ private:
                 stencilKey |= uint64_t(o.failOp | o.passOp << 3 | o.depthFailOp << 6 | o.compareOp << 9) << (16 * i);
             }
         stencilKey |= uint64_t(stencil) << 40;
-        const auto key = std::make_tuple(role, int(d.color[0].format), int(d.color[1].format),
+        const int flashVariant = role == kHflashRole ? hflashVariant(d) : 0;
+        const auto key = std::make_tuple(role, flashVariant, int(d.color[0].format), int(d.color[1].format),
                                          int(d.writeMask & 0xff), int(d.depth.format), bool(d.hasStencil),
                                          z.depthTestEnable, z.depthWriteEnable, int(z.depthCompareOp),
                                          int(d.cull), int(d.frontFace), blendKey, stencilKey);
@@ -4104,7 +5493,7 @@ private:
         VkPipeline& out = pipes_[key];
         const VkDevice dev = gpu.device();
         if (!layout_) {
-            VkDescriptorSetLayoutBinding bindings[12]{};
+            VkDescriptorSetLayoutBinding bindings[15]{};
             for (uint32_t i = 0; i < 8; ++i)
                 bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                                VkShaderStageFlags(i < 7 ? VK_SHADER_STAGE_VERTEX_BIT :
@@ -4117,7 +5506,9 @@ private:
                            VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
             bindings[10] = {10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
             bindings[11] = {11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
-            dl.bindingCount = 12;
+            for (uint32_t i = 12; i < 15; ++i)
+                bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+            dl.bindingCount = 15;
             dl.pBindings = bindings;
             if (!setLayout_ && vkCreateDescriptorSetLayout(dev, &dl, nullptr, &setLayout_) != VK_SUCCESS)
                 return out = VK_NULL_HANDLE;
@@ -4132,6 +5523,8 @@ private:
         std::string vsSource = role == kO1dztRole
             ? header + "#define main characterMain\n" + kVs + kO1dztVsSuffix
             : header + defines + kVs;
+        if (role == kHflashRole)
+            vsSource = flashVariant ? hflashVariantVsSource(flashVariant) : hflashVsSource();
         if (role == kSkinTtRole) vsSource = skinTtSource(std::move(vsSource), true);
         if (role == kEyeO1dRole) vsSource = eyeO1dSource(std::move(vsSource), true);
         if (role == kEyeRefRole) vsSource = eyeRefSource(std::move(vsSource), true);
@@ -4140,6 +5533,7 @@ private:
             "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" +
             header.substr(header.find('\n') + 1);
         std::string fsSource = fsHeader + defines + (role == kO1dztRole ? kO1dztFs : kFs);
+        if (role == kHflashRole) fsSource = contracted(header + kHflashFs);
         if (role == kSkinTtRole) fsSource = skinTtSource(std::move(fsSource), false);
         if (role == kEyeO1dRole) fsSource = eyeO1dSource(std::move(fsSource), false);
         if (role == kEyeRefRole) fsSource = eyeRefSource(std::move(fsSource), false);
@@ -4180,7 +5574,7 @@ private:
         attachments[0].colorWriteMask = d.writeMask & 0xf;
         attachments[1].colorWriteMask = (d.writeMask >> 4) & 0xf;
         VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        blend.attachmentCount = 2;
+        blend.attachmentCount = role == kHflashRole ? 1 : 2;
         blend.pAttachments = attachments;
         const VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
                                           VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
@@ -4190,7 +5584,7 @@ private:
         dy.pDynamicStates = dynamic;
         const VkFormat colors[] = {d.color[0].format, d.color[1].format};
         VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = 2;
+        rendering.colorAttachmentCount = role == kHflashRole ? 1 : 2;
         rendering.pColorAttachmentFormats = colors;
         rendering.depthAttachmentFormat = d.depth.format;
         if (d.hasStencil) rendering.stencilAttachmentFormat = d.depth.format;
@@ -4213,7 +5607,7 @@ private:
         return out;
     }
 
-    std::map<std::tuple<int, int, int, int, int, bool, VkBool32, VkBool32, int, int, int, uint64_t, uint64_t>, VkPipeline> pipes_;
+    std::map<std::tuple<int, int, int, int, int, int, bool, VkBool32, VkBool32, int, int, int, uint64_t, uint64_t>, VkPipeline> pipes_;
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     std::mutex m_;
