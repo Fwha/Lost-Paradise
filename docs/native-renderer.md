@@ -526,3 +526,21 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - Draws whose image 0 is not 2D (T# word 3 type != 9) are now declined, roughly a third of them. The rest match
   within 1/255 over ~2,800 draws, and the role is drawn by default. A normal run was clean.
 - The texture-read order (the hair's problem) was checked too and is the same as the game's here.
+
+### Long tail: blob shadows, two hair variants, two-texture skin
+
+- Post role 16, `fx_simple_shadow` (the blob shadows under people and small objects): a decal box
+  drawn as a triangle strip with one side culled, so the pipeline takes the draw's cull mode.
+  Compare: within 1/255 on a few pixels (~1,500 draws). `LPN_POST_SIMPLE_SHADOW=0` turns it off.
+- Character role 11, `sm_b1dzt[hair] +2` (the cmask hair shader without the tint, AO from the
+  control map's blue): within 6/255 on a few hundred pixels (~650 draws).
+- Character role 12, `sm_p1ht[ha][of][dedit][cm]` (the offset hair shader with the cmask tint):
+  1 pixel at 1/255 (~160 draws).
+- Character role 13, `sm_o1dztt[skin] +1` with `s_o1dztt[skin] +4` (a second normal map blended
+  in, eight vertex material values): colour within 1/255, edge-mask target 1-5 px per 10 s.
+- The translated pixel shaders carry no `precise` (the driver may fuse multiply-adds) and export
+  through `packHalf2x16`. The character pass's helpers were `precise` with a round-to-zero export,
+  which flipped threshold tests in the edge mask. Roles 1, 2 and 13 now follow the translated
+  policy: role 2's mask target went from ~26,000 differing px per 10 s to ~40.
+  `LPN_CHARACTER_CONTRACT=0` puts roles 1 and 2 back as they were.
+- Suffixed names (`... +2`) in the character variants match exactly.
