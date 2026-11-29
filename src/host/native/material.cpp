@@ -1868,6 +1868,36 @@ constexpr Load kPsLoadsO1x[] = {
     {false, 0x25c, 4, cBlend,    0},
 };
 
+// Sky r_o1x_a(vr)2d[sky]: VS 0x53c5ee500, PS 0x53c5ee900.
+constexpr Load kVsLoadsO1xA2dSky[] = {
+    {true, 0x01c,  4, cOffset,    0},
+    {true, 0x020,  8, cWorld,     0},
+    {true, 0x024,  4, cWorld + 2, 0},
+    {true, 0x028,  1, cVsMisc,    2},
+    {true, 0x0b8,  4, cCamera,    0},
+    {true, 0x0dc,  4, cOffset2,   0},
+    {true, 0x118, 16, cProj + 3,  0},
+    {true, 0x168, 16, cFog,       0},
+    {true, 0x16c,  4, cFogDir,    0},
+    {true, 0x174,  4, cCamera,    0},
+    {true, 0x294,  8, cProj,      0},
+    {true, 0x298,  4, cProj + 2,  0},
+    {true, 0x29c,  2, cVsMisc,    0},
+    {true, 0x2a0,  4, cUvOffset,  0},
+};
+constexpr Load kPsLoadsO1xA2dSky[] = {
+    {false, 0x028, 1, cPsFlags,  0},
+    {false, 0x088, 1, cExposure, 0},
+    {false, 0x200, 4, cPsCamera, 0},
+    {false, 0x22c, 8, cDistFog,  0},
+    {false, 0x294, 1, cUvBlock,  0},
+    {false, 0x298, 1, cUvBlock,  1},
+    {false, 0x29c, 1, cUvBlock,  2},
+    {false, 0x2a0, 4, cOutScale, 0},
+    {false, 0x2fc, 4, cBlend,    0},
+    {false, 0x350, 1, cPsFlags,  3},
+};
+
 struct VertexShaderInfo {
     const char* name;
     const char* defines;
@@ -1924,10 +1954,11 @@ const Variant kVariants[] = {
     {"r_p1d[ag].fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define DIFFUSE_MATERIAL\n#define MATERIAL_ALPHA_TEST\n#define P1D_AG_MATERIAL\n", kPsLoadsP1dAg, count(kPsLoadsP1dAg), {0, 0xd4, 0, 0x60c, 0x58c, 0, 0, 0x980, 0x988, 0}, 5, 0, false}, // compare: within 1/255
     {"r_p1d.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define BARE_MATERIAL\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1d, count(kPsLoadsP1d), {0, 0xa0, 0, 0x664, 0x6b0, 0, 0, 0xab0, 0xab8, 0}, 5, 0, false}, // compare: within 1/255
     {"r_o1x.fxo +1", "", kPsLoadsO1x, count(kPsLoadsO1x), {0, 0, 0, 0, 0x40}, 11, 0, true}, // role 33: compare copies only
+    {"r_o1x_a(vr)2d[sky].fxo", "", kPsLoadsO1xA2dSky, count(kPsLoadsO1xA2dSky), {0, 0, 0x68, 0, 0x4c}, 12, 0, true}, // role 34: compare copies only
 };
 
-constexpr int kVariantCount = 33;
-constexpr VertexShaderInfo kVertexShaders[12] = {
+constexpr int kVariantCount = 34;
+constexpr VertexShaderInfo kVertexShaders[13] = {
     {"r_b1dst_a(vr)2d.fxo", "", kVsLoads, count(kVsLoads), {3, 4, 4, 4, 2, 2, 4}, 7},
     {"r_b1dst.fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsSimple, count(kVsLoadsSimple), {3, 3, 4, 4, 2, 4, 0}, 6},
     {"r_b1dst[ref].fxo", "#define SIMPLE_MATERIAL\n#define REFLECT_MATERIAL\n", kVsLoadsRefSt, count(kVsLoadsRefSt), {3, 3, 4, 4, 2, 4, 0}, 6},
@@ -1940,6 +1971,7 @@ constexpr VertexShaderInfo kVertexShaders[12] = {
     {"r_a1x.fxo", "", kVsLoadsA1x, count(kVsLoadsA1x), {3, 4, 2}, 3},
     {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsPlantAg, count(kVsLoadsPlantAg), {3, 1, 4, 4, 2, 4}, 6},
     {"r_o1x.fxo +1", "", kVsLoadsO1x, count(kVsLoadsO1x), {3, 4, 2}, 3}, // stride 24, offsets 0, 0x10, 0x14
+    {"r_o1x_a(vr)2d[sky].fxo +1", "", kVsLoadsO1xA2dSky, count(kVsLoadsO1xA2dSky), {3, 4, 4, 2, 2}, 5}, // stride 32, offsets 0, 0xc, 0x10, 0x14, 0x18
 };
 
 constexpr const char* kHeader = R"(#version 450
@@ -4556,6 +4588,170 @@ std::string o1xVertexSource() {
     return shared.substr(0, shared.find("void main()")) + kVsO1xMain;
 }
 
+// The translated VS marks its arithmetic precise; the PS leaves it contractible.
+// Keep this pair isolated so existing variants' generated GLSL stays unchanged.
+constexpr const char* kVsO1xA2dSkyMain = R"(
+void main() {
+    vec3 x = fetch(0u).xyz;
+    float weight = fetch(1u).w;
+    vec4 col = fetch(2u);
+    vec2 uv0 = fetch(3u).xy, uv1 = fetch(4u).xy;
+    vec4 W0 = cf(0), W1 = cf(1), W2 = cf(2), off = cf(3);
+    uint flags = cb.c[14].z;
+    precise float v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11;
+    precise float v13, v14, v15, v16, v17, v18, v19, v22, v23, v24, v25, v26;
+    v1 = W0.w; v2 = off.y; v0 = off.z;
+    v1 = off.x + v1; v2 = W1.w + v2; v0 = W2.w + v0;
+    v3 = x.x * W2.x + v0;
+    v1 = W0.x * x.x + v1; v2 = W1.x * x.x + v2;
+    v0 = W0.y * x.y + v1; v1 = W1.y * x.y + v2;
+    v3 = W2.y * x.y + v3; v2 = W2.z * x.z + v3;
+    v0 = W0.z * x.z + v0; v1 = W1.z * x.z + v1;
+    v4 = v0; v6 = v1; v5 = v2;
+    if (!((flags & 0x80000u) != 0u && (flags & 0x100000u) == 0u)) {
+        v4 = v0 - cf(5).x; v6 = v1 - cf(5).y; v5 = v2 - cf(5).z;
+    }
+    if ((flags & 0x80000u) != 0u) {
+        v0 = cf(4).x + v0; v1 = cf(4).y + v1; v2 = cf(4).z + v2;
+    }
+    v7 = 1.0; v8 = 1.0; v9 = 1.0;
+    v25 = 0.0; v26 = 0.0; v22 = 0.0;
+    v3 = cf(10).x * v4; v19 = cf(11).x * v4;
+    v3 = cf(10).y * v6 + v3; v24 = cf(11).y * v6 + v19;
+    v4 = cf(12).x * v4; v10 = cf(9).w;
+    v3 = cf(10).z * v5 + v3; v10 = cf(9).x * v3 + v10;
+    v24 = cf(11).z * v5 + v24;
+    v4 = cf(12).y * v6 + v4; v5 = cf(12).z * v5 + v4;
+    v10 = cf(9).y * v24 + v10; v6 = cf(9).z * v5 + v10;
+    if ((flags & 0x20000u) != 0u) {
+        v7 = cf(15).z * v6; v10 = cf(16).w;
+        v8 = cf(15).x * v6;
+        v8 = uintBitsToFloat(0x3fb8aa3bu) * v8;
+        v9 = uintBitsToFloat(0x3fb8aa3bu) * v7;
+        v7 = cf(15).y * v6;
+        v18 = uintBitsToFloat(0x3fb8aa3bu) * v7;
+        v7 = exp2(v8); v8 = exp2(v18); v9 = exp2(v9);
+        v18 = v0 - cf(5).x; v19 = v1 - cf(5).y;
+        v22 = v18 * v18; v23 = cf(19).x * v18;
+        v18 = v2 - cf(5).z;
+        v22 = v19 * v19 + v22; v23 = cf(19).y * v19 + v23;
+        v22 = v18 * v18 + v22; v19 = inversesqrt(v22);
+        v23 = cf(19).z * v18 + v23; v18 = (-v19) * v23;
+        v10 = cf(17).w * v18 + v10; v10 = inversesqrt(v10);
+        v19 = v10 * v10; v18 = v18 * v18 + cf(18).w;
+        v10 = v19 * v10;
+        v22 = cf(16).x * v18; v19 = cf(16).y * v18; v23 = cf(16).z * v18;
+        v22 = cf(17).x * v10 + v22; v19 = cf(17).y * v10 + v19; v23 = cf(17).z * v10 + v23;
+        v10 = cf(18).x * v22; v18 = cf(18).y * v19; v19 = cf(18).z * v23;
+        v25 = cf(18).w * v10; v26 = cf(18).w * v18; v22 = cf(18).w * v19;
+        v25 = v10 * (-v7) + v25; v26 = v18 * (-v8) + v26; v22 = v19 * (-v9) + v22;
+    }
+    v7 = col.x * v7;
+    v19 = clamp(uintBitsToFloat(0x3f808102u) * weight, 0.0, 1.0);
+    v10 = (flags & 0x40000u) != 0u ? 0.0 : v25;
+    v11 = (flags & 0x40000u) != 0u ? 0.0 : v26;
+    v18 = (flags & 0x40000u) != 0u ? 0.0 : v22;
+    v8 = v8 * col.y; v9 = v9 * col.z;
+    v14 = cf(6).w; v22 = cf(7).w; v23 = cf(8).w;
+    v13 = cf(6).x * v3 + v14; v14 = cf(7).x * v3 + v22; v23 = cf(8).x * v3 + v23;
+    v13 = cf(6).y * v24 + v13; v14 = cf(7).y * v24 + v14; v23 = cf(8).y * v24 + v23;
+    v4 = cf(6).z * v5 + v13; v14 = cf(7).z * v5 + v14; v23 = cf(8).z * v5 + v23;
+    gl_Position = vec4(v4, v14, v23, v6);
+    if (cb.c[69].z != 0u) gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;
+    v3 = cf(14).x; v15 = cf(14).y * col.w;
+    v5 = cf(13).x + uv0.x; v16 = cf(13).y + uv0.y;
+    v13 = cf(13).z + uv1.x; v17 = cf(13).w + uv1.y;
+    v3 = (-cf(14).x) * v19 + v3;
+    o1xExport(3u, vec4(v0, v1, v2, 0.0));
+    o1xExport(2u, vec4(v10, v11, v18, v3));
+    o1xExport(1u, vec4(v7, v8, v9, v15));
+    o1xExport(0u, vec4(v5, v16, v13, v17));
+}
+)";
+
+constexpr const char* kFsO1xA2dSkyMain = R"(
+void main() {
+    vec2 uv0 = vec2(o1xInput(0u, 0u, a0.x), o1xInput(0u, 1u, a0.y));
+    vec4 t = texture(tex[4], uv0 * cf(59).xy);
+    vec2 uv1 = vec2(o1xInput(0u, 2u, a0.z), o1xInput(0u, 3u, a0.w));
+    vec3 d = texture(tex[2], uv1 * cf(58).xy).xyz;
+    float v0, v1, v2 = gl_FragCoord.w, v3 = t.x, v4 = t.y, v5 = t.z, v6 = t.w;
+    float v7 = d.x, v8 = d.y, v9 = d.z, v10, v11, v12, v13, v14, v15, v16, v17, v18;
+    v17 = o1xInput(1u, 2u, a1.z); v16 = o1xInput(1u, 0u, a1.x);
+    v14 = o1xInput(2u, 3u, a2.w); v18 = o1xInput(1u, 1u, a1.y);
+    uint flags = cb.c[20].x;
+    float k = uintBitsToFloat(0x3e19999au);
+    v13 = k; v12 = uintBitsToFloat(0x3fb0852eu);
+    v15 = o1xInput(2u, 0u, a2.x); v11 = o1xInput(2u, 1u, a2.y); v10 = o1xInput(2u, 2u, a2.z);
+    v3 = v3 * v3; v3 = v3 * v16;
+    v18 = v18 * v4; v16 = v18 * v4;
+    v4 = v17 * v5; v5 = v4 * v5;
+    v4 = v7 * v7; v3 = v14 * v4 + v3;
+    v3 = (cf(39).x * v3) * 2.0;
+    v4 = k * v3 + 0.5; v7 = v3 * v4 + uintBitsToFloat(0x3d75c290u);
+    v7 = 1.0 / v7; v4 = v13 * v3 + uintBitsToFloat(0x3d4ccccdu);
+    v3 = v4 * v3 + uintBitsToFloat(0x3b83126fu); v3 = v7 * v3;
+    v7 = v14 * v8; v14 = v14 * v9;
+    v16 = v8 * v7 + v16; v5 = v9 * v14 + v5;
+    v7 = (cf(39).x * v16) * 2.0; v5 = (cf(39).x * v5) * 2.0;
+    v8 = k * v7 + 0.5; v9 = k * v5 + 0.5;
+    v14 = v7 * v8 + uintBitsToFloat(0x3d75c290u);
+    v8 = v13 * v7 + uintBitsToFloat(0x3d4ccccdu);
+    v9 = v5 * v9 + uintBitsToFloat(0x3d75c290u);
+    v13 = v13 * v5 + uintBitsToFloat(0x3d4ccccdu);
+    v14 = 1.0 / v14; v7 = v8 * v7 + uintBitsToFloat(0x3b83126fu);
+    v8 = 1.0 / v9; v5 = v13 * v5 + uintBitsToFloat(0x3b83126fu);
+    v7 = v14 * v7; v5 = v8 * v5;
+    v3 = clamp(v12 * v3 + uintBitsToFloat(0xbdbc49cau), 0.0, 1.0);
+    v7 = clamp(v12 * v7 + uintBitsToFloat(0xbdbc49cau), 0.0, 1.0);
+    v8 = clamp(v12 * v5 + uintBitsToFloat(0xbdbc49cau), 0.0, 1.0);
+    v3 = sqrt(v3); v5 = sqrt(v7); v7 = sqrt(v8);
+    v4 = v15 + v3; v8 = v11 + v5; v9 = v10 + v7;
+    v4 = (flags & 4u) != 0u ? v4 : v3;
+    v8 = (flags & 4u) != 0u ? v8 : v5;
+    v10 = (flags & 4u) != 0u ? v9 : v7;
+    if ((flags & 0x400000u) != 0u && (flags & 4u) == 0u) {
+        v4 = o1xInput(3u, 0u, a3.x); v8 = o1xInput(3u, 1u, a3.y);
+        v8 = cf(33).y - v8; v0 = o1xInput(3u, 2u, a3.z);
+        v1 = cf(33).x - v4; v1 = v1 * v1; v0 = cf(33).z - v0;
+        v1 = v8 * v8 + v1; v1 = v0 * v0 + v1; v0 = sqrt(v1);
+        v9 = cf(48).w; v9 = clamp(cf(48).z * v0 + v9, 0.0, 1.0);
+        v4 = cf(47).x * v9 + v3; v8 = cf(47).y * v9 + v5; v10 = cf(47).z * v9 + v7;
+        v4 = v9 * (-v3) + v4; v8 = v9 * (-v5) + v8; v10 = v9 * (-v7) + v10;
+    }
+    v0 = cf(70).x; v0 = cf(70).y * v0; v0 = cf(70).z * v0; v0 = v0 * v6;
+    v1 = cf(49).w * v0; v0 = (flags & 8u) != 0u ? v0 : v1;
+    v1 = cf(49).x * v4; v3 = cf(49).y * v8; v6 = cf(49).z * v10;
+    v5 = v0;
+    v1 = (flags & 8u) != 0u ? v4 : v1;
+    v3 = (flags & 8u) != 0u ? v8 : v3;
+    v4 = (flags & 8u) != 0u ? v10 : v6;
+    if ((flags & 0x800000u) != 0u) {
+        v7 = cf(56).x; v6 = cf(56).y; v8 = cf(56).z; v5 = cf(56).w;
+        v7 = cf(56).w * v1 + v7; v6 = cf(56).w * v3 + v6; v8 = cf(56).w * v4 + v8;
+        v1 = (-cf(56).x) * v5 + v7;
+        v3 = (-cf(56).y) * v5 + v6;
+        v4 = (-cf(56).z) * v5 + v8; v5 = cf(56).w * v0;
+    }
+    uint h1 = packHalf2x16(vec2(v1, v3));
+    v2 = clamp(uintBitsToFloat(0x3a4d9a68u) * v2, 0.0, 1.0);
+    v2 = (cb.c[20].w & 1u) != 0u ? v2 : v0;
+    uint h0 = packHalf2x16(vec2(0.0, v5));
+    uint h2 = packHalf2x16(vec2(v4, v2));
+    o1 = o1xSwz(vec4(unpackHalf2x16(0u), unpackHalf2x16(h0)), cb.c[69].y);
+    o0 = o1xSwz(vec4(unpackHalf2x16(h1), unpackHalf2x16(h2)), cb.c[69].x);
+}
+)";
+
+std::string o1xA2dSkyVertexSource() {
+    const std::string shared = o1xVertexSource();
+    return shared.substr(0, shared.find("void main()")) + kVsO1xA2dSkyMain;
+}
+std::string o1xA2dSkyFragmentSource() {
+    const std::string shared = kFsO1x;
+    return shared.substr(0, shared.find("void main()")) + kFsO1xA2dSkyMain;
+}
+
 bool decodable(const VertexBuffer& v) {
     static constexpr uint32_t kDfmts[] = {1, 2, 3, 4, 5, 10, 11, 12, 13, 14};
     bool dfmt = false;
@@ -4715,7 +4911,7 @@ public:
             std::memcpy(c[cStageVsMap], d.vsData + 21, 12);
             std::memcpy(c[cStageDefaults], d.psData + 20, 12);
         }
-        if (var.vs == 9 || var.vs == 11) {
+        if (var.vs == 9 || var.vs == 11 || var.vs == 12) {
             if (!d.vsData || d.vsSize < 22 || !d.psData || d.psSize < 23)
                 return decline(role, "no small-shader varying mapping/defaults");
             c[cStageVsMap][0] = d.vsData[21];
@@ -4983,10 +5179,10 @@ private:
         const Variant& var = kVariants[role - 1];
         const std::string header = kHeader;
         const std::string vsDefs = kVertexShaders[var.vs].defines;
-        const VkShaderModule vsm = gpu.shader(header + vsDefs + (var.vs == 11 ? o1xVertexSource() : var.vs == 10 ? plantAgVertexSource() : var.vs == 9 ? a1xVertexSource() : var.vs == 8 ? stageVertexSource() : var.vs == 7 ? plantVertexSource() : var.vs == 6 ? d2uRefVertexSource() : std::string(kVs)), Gpu::Stage::Vertex);
+        const VkShaderModule vsm = gpu.shader(header + vsDefs + (var.vs == 12 ? o1xA2dSkyVertexSource() : var.vs == 11 ? o1xVertexSource() : var.vs == 10 ? plantAgVertexSource() : var.vs == 9 ? a1xVertexSource() : var.vs == 8 ? stageVertexSource() : var.vs == 7 ? plantVertexSource() : var.vs == 6 ? d2uRefVertexSource() : std::string(kVs)), Gpu::Stage::Vertex);
         // The fragment stage's extension, ahead of everything else.
         const std::string fsHeader = "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" + header.substr(header.find('\n') + 1);
-        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 11 ? std::string(kFsO1x) : var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : var.loads == kPsLoadsP1d ? p1dFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
+        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 12 ? o1xA2dSkyFragmentSource() : var.vs == 11 ? std::string(kFsO1x) : var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : var.loads == kPsLoadsP1d ? p1dFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
         if (!vsm || !fsm) return out = VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo st[2]{};
         st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vsm, "main", nullptr};
