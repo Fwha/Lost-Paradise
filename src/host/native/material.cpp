@@ -2053,7 +2053,7 @@ const Variant kVariants[] = {
     {"r_o1x.fxo +1", "", kPsLoadsO1x, count(kPsLoadsO1x), {0, 0, 0, 0, 0x40}, 11, 0, false}, // role 33: compare 0 px
     {"r_o1x_a(vr)2d[sky].fxo", "", kPsLoadsO1xA2dSky, count(kPsLoadsO1xA2dSky), {0, 0, 0x68, 0, 0x4c}, 12, 0, false}, // role 34: compare 0 px
     {"r_b1dut.fxo", "#define SIMPLE_MATERIAL\n#define SPECULAR_GREEN\n#define MODULATED_ALPHA_TEST\n#define RASTER_DEPTH_MASK\n#define BLEND_ALPHA_BOTH\n#define P1DU_MATERIAL\n", kPsLoadsB1dut, count(kPsLoadsB1dut), {0x4c, 0x17c, 0, 0x784, 0x7e8, 0x7fc, 0, 0, 0xbb0, 0}, 1, 0, false}, // role 35: compare 0 px
-    {"r_o1dut_m(vr)2du.fxo", "#define SPECULAR_GREEN\n#define KEEP_PRIMARY_NORMAL\n#define MULTIPLY_DETAIL_REF\n#define P1DU_MATERIAL\n", kPsLoadsM2du, count(kPsLoadsM2du), {0x54, 0x160, 0x6e8, 0x818, 0x7b8, 0x7cc, 0x754, 0xc00, 0xc08, 0}, 0, 0, true}, // role 36: comparison copies only
+    {"r_o1dut_m(vr)2du.fxo", "#define SPECULAR_GREEN\n#define KEEP_PRIMARY_NORMAL\n#define MULTIPLY_DETAIL_REF\n#define P1DU_MATERIAL\n", kPsLoadsM2du, count(kPsLoadsM2du), {0x54, 0x160, 0x6e8, 0x818, 0x7b8, 0x7cc, 0x754, 0xc00, 0xc08, 0}, 0, 0, false}, // role 36: compare within 1/255 (~3,300 draws)
 };
 
 constexpr int kVariantCount = 36;
