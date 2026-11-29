@@ -517,3 +517,12 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
   discards afterwards. That changed the chosen mip on hair edges.
 - Ruled out first: SPI_PS_INPUT_CNTL routing. It is now exposed to native passes as Draw::psInputCntl, and every
   hair draw seen uses the identity; the hair role declines any other routing.
+
+### The reflective material r_o1dut_b(vr)2dut[ref], matched
+
+- Material role 19 had been compare-only since its port (up to ~60/255 darker). The cause: on some draws, image 0
+  (the detail normal, sampled at 0x74) is a CUBE. The translated shader samples it with cubeDir(s, t, face), and the
+  native pass bound it as a 2D sampler.
+- Draws whose image 0 is not 2D (T# word 3 type != 9) are now declined, roughly a third of them. The rest match
+  within 1/255 over ~2,800 draws, and the role is drawn by default. A normal run was clean.
+- The texture-read order (the hair's problem) was checked too and is the same as the game's here.
