@@ -1105,6 +1105,52 @@ constexpr Load kPsLoadsB1dst[] = {
     {false, 0xe24, 1, cPsFlags, 0},
     {false, 0xe40, 4, cBlend, 0},
 };
+constexpr Load kPsLoadsB1dut[] = {
+    {false, 0x30, 4, cUvScale, 0},
+    {false, 0x94, 1, cPsFlags, 0},
+    {false, 0xc8, 2, cPsFlags, 1},
+    {false, 0x194, 4, cShadowMap, 0},
+    {false, 0x1c8, 4, cShadowMap, 0},
+    {false, 0x200, 4, cTintBase, 0},
+    {false, 0x258, 4, cTint, 0},
+    {false, 0x2c4, 4, cPointPos, 0},
+    {false, 0x32c, 4, cPointColor, 0},
+    {false, 0x37c, 4, cPointPos + 1, 0},
+    {false, 0x3e4, 4, cPointColor + 1, 0},
+    {false, 0x434, 4, cPointPos + 2, 0},
+    {false, 0x49c, 4, cPointColor + 2, 0},
+    {false, 0x4ec, 4, cPointPos + 3, 0},
+    {false, 0x554, 4, cPointColor + 3, 0},
+    {false, 0x5c4, 4, cPsCamera, 0},
+    {false, 0x5c8, 8, cDir, 0},
+    {false, 0x5cc, 8, cMul, 0},
+    {false, 0x5d0, 8, cMaterial, 0},
+    {false, 0x5d4, 4, cExposure, 0},
+    {false, 0x5dc, 1, cMisc, 1},
+    {false, 0x5e8, 4, cAmbientTint, 0},
+    {false, 0x5ec, 4, cAmbient, 0},
+    {false, 0x5f0, 8, cLight, 0},
+    {false, 0x630, 1, cMisc, 0},
+    {false, 0xa80, 8, cDistFog, 0},
+    {false, 0xae8, 1, cMisc, 2},
+    {false, 0xaec, 1, cMisc, 3},
+    {false, 0xaf0, 1, cMisc2, 2},
+    {false, 0xaf4, 1, cUvBlock, 0},
+    {false, 0xb38, 1, cPsFlags, 0},
+    {false, 0xb3c, 4, cOutScale, 0},
+    {false, 0xb94, 2, cPsFlags, 1},
+    {false, 0xb98, 4, cMask1, 0},
+    {false, 0xb9c, 1, cMask0, 2},
+    {false, 0xba0, 1, cMisc2, 3},
+    {false, 0xcbc, 2, cMask2, 0},
+    {false, 0xd20, 4, cMask3, 0},
+    {false, 0xd24, 2, cMask4, 0},
+    {false, 0xd28, 1, cMask4, 2},
+    {false, 0xde0, 2, cMask5, 0},
+    {false, 0xde4, 1, cMask4, 3},
+    {false, 0xe2c, 1, cPsFlags, 0},
+    {false, 0xe48, 4, cBlend, 0},
+};
 constexpr Load kPsLoadsNte[] = {
     {false, 0x40, 8, cUvBlock, 0},
     {false, 0x40, 4, cUvScale, 0},
@@ -1955,9 +2001,10 @@ const Variant kVariants[] = {
     {"r_p1d.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define BARE_MATERIAL\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1d, count(kPsLoadsP1d), {0, 0xa0, 0, 0x664, 0x6b0, 0, 0, 0xab0, 0xab8, 0}, 5, 0, false}, // compare: within 1/255
     {"r_o1x.fxo +1", "", kPsLoadsO1x, count(kPsLoadsO1x), {0, 0, 0, 0, 0x40}, 11, 0, true}, // role 33: compare copies only
     {"r_o1x_a(vr)2d[sky].fxo", "", kPsLoadsO1xA2dSky, count(kPsLoadsO1xA2dSky), {0, 0, 0x68, 0, 0x4c}, 12, 0, true}, // role 34: compare copies only
+    {"r_b1dut.fxo", "#define SIMPLE_MATERIAL\n#define SPECULAR_GREEN\n#define MODULATED_ALPHA_TEST\n#define RASTER_DEPTH_MASK\n#define BLEND_ALPHA_BOTH\n#define P1DU_MATERIAL\n", kPsLoadsB1dut, count(kPsLoadsB1dut), {0x4c, 0x17c, 0, 0x784, 0x7e8, 0x7fc, 0, 0, 0xbb0, 0}, 1, 0, true}, // role 35: compare copies only
 };
 
-constexpr int kVariantCount = 34;
+constexpr int kVariantCount = 35;
 constexpr VertexShaderInfo kVertexShaders[13] = {
     {"r_b1dst_a(vr)2d.fxo", "", kVsLoads, count(kVsLoads), {3, 4, 4, 4, 2, 2, 4}, 7},
     {"r_b1dst.fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsSimple, count(kVsLoadsSimple), {3, 3, 4, 4, 2, 4, 0}, 6},
@@ -2775,6 +2822,41 @@ void main() {
     o1 = swz(half4(vec4(mask, 0.0, 0.0, alpha1)), so.y);
 }
 )";
+
+// Reuse the ordered lighting/mask math without changing any existing shader source.
+std::string b1dutFragmentSource() {
+    std::string source = kFs;
+    auto replace = [&](const char* from, const char* to) {
+        source.replace(source.find(from), std::strlen(from), to);
+    };
+    // P1DU_MATERIAL supplies the matching ordered math and sample order below.
+    // This shader instead builds its normal from the tangent frame (0x4c..0x160).
+    const size_t first = source.find("#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)\n    vec3 P");
+    const size_t last = source.find("\n    float shR", first);
+    source.replace(first, last - first, R"(
+    vec3 P = a7.xyz, gn = a3.xyz, tg = a6.xyz;
+    vec3 bt;
+    bt.x = mul(a6.w, mac(gn.z, -tg.y, mul(gn.y, tg.z)));
+    bt.y = mul(a6.w, mac(gn.x, -tg.z, mul(gn.z, tg.x)));
+    bt.z = mul(a6.w, mac(gn.y, -tg.x, mul(gn.x, tg.y)));
+    vec2 s = at(0, uv0 * cf(21).zw).rg;
+    vec2 nxy = vec2(mac(2.0, s.x, -1.0), mac(2.0, s.y, -1.0));
+    float nz = sqrt(clamp(1.0 - mac(nxy.y, nxy.y, mul(nxy.x, nxy.x)), 0.0, 1.0));
+    vec3 N;
+    for (int i = 0; i < 3; ++i)
+        N[i] = mac(nz, gn[i], mac(bt[i], nxy.y, mul(tg[i], nxy.x)));
+    float ni = inversesqrt(mac(N.z, N.z, mac(N.y, N.y, mul(N.x, N.x))));
+    for (int i = 0; i < 3; ++i) N[i] = mul(ni, N[i]);
+)");
+    // 0xae8..0xb18 tests fully modulated alpha; mask samples must keep helper lanes.
+    replace("#if (defined(P1DU_MATERIAL) && !defined(B1DS_MATERIAL)) || defined(P1D_AG_MATERIAL)",
+            "#if 0");
+    // 0xbb0/0xc28/0xc40: implicit-LOD normal samples using reciprocal clip w.
+    replace("#ifdef B1DS_MATERIAL\n        float z", "#if 1\n        float z");
+    // No PSView 0x22c load or depth-based alpha override (0xe98..0xeb8).
+    replace("#ifdef B1DS_MATERIAL\n    float alpha0", "#if 1\n    float alpha0");
+    return source;
+}
 
 // Keep the shared source byte-identical for every existing variant.
 std::string p1dFragmentSource() {
@@ -5182,7 +5264,7 @@ private:
         const VkShaderModule vsm = gpu.shader(header + vsDefs + (var.vs == 12 ? o1xA2dSkyVertexSource() : var.vs == 11 ? o1xVertexSource() : var.vs == 10 ? plantAgVertexSource() : var.vs == 9 ? a1xVertexSource() : var.vs == 8 ? stageVertexSource() : var.vs == 7 ? plantVertexSource() : var.vs == 6 ? d2uRefVertexSource() : std::string(kVs)), Gpu::Stage::Vertex);
         // The fragment stage's extension, ahead of everything else.
         const std::string fsHeader = "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" + header.substr(header.find('\n') + 1);
-        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 12 ? o1xA2dSkyFragmentSource() : var.vs == 11 ? std::string(kFsO1x) : var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : var.loads == kPsLoadsP1d ? p1dFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
+        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 12 ? o1xA2dSkyFragmentSource() : var.vs == 11 ? std::string(kFsO1x) : var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : var.loads == kPsLoadsB1dut ? b1dutFragmentSource() : var.loads == kPsLoadsP1d ? p1dFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
         if (!vsm || !fsm) return out = VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo st[2]{};
         st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vsm, "main", nullptr};
