@@ -994,9 +994,9 @@ constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
 constexpr int kSkinTtRole = 13;
 static_assert(kSkinTtRole == kVariantCount && kSkinTtRole < 48);
-// Roles 1 and 2 on trial with the translated pixel shaders' contraction and f16 export (as role
-// 13): their edge-mask target differs on sparse pixels otherwise. Compare copies only until
-// checked; LPN_CHARACTER_CONTRACT=0 puts them back as they were.
+// Roles 1 and 2 with the translated pixel shaders' contraction and f16 export (as role 13): the
+// edge-mask target went from ~26,000 differing px per 10 s to ~40 (Fwha's compare run).
+// LPN_CHARACTER_CONTRACT=0 puts them back as they were.
 inline bool contractTrial(int role) {
     static const bool on = [] { const char* e = std::getenv("LPN_CHARACTER_CONTRACT"); return !e || e[0] != '0'; }();
     return on && (role == 1 || role == 2);
@@ -3376,7 +3376,7 @@ public:
     bool draw(int role, const Draw& d, Gpu& gpu) override {
         if (role < 1 || role > kVariantCount) return false;
         const Variant& var = kVariants[role - 1];
-        if ((var.unmatched || contractTrial(role)) && !d.compareCopy)
+        if (var.unmatched && !d.compareCopy)
             return decline(role, "not yet matched (drawn into compare copies only)");
         const bool alternate = d.vsName && var.alternateVs && named(*d.vsName, var.alternateVs);
         const auto vsLoads = alternate ? var.alternateVsLoads : var.vsLoads;
