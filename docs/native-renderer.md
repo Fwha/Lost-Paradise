@@ -573,3 +573,13 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - Post role 19 `ps_diffuse_dither_a_4x4` with an unnamed VS, matched by its code
   (`Draw::vsCodeMatches`): within 1/255. Draws with another blend or strip shape stay translated.
   `LPN_POST_DITHER=0` turns it off.
+
+### Long tail: gore shadow receiver, edge flash, r_o1dut_m(vr)2du
+
+- Prepass role 9, `csdw_cas3_c2_skin[gore][pt] +1` with `csdw_cas0_c5_skin[pt] +3` (a skinned,
+  alpha-tested cascade shadow receiver): within 1/255 (~5,400 draws). `LPN_PREPASS_CSDW=0` off.
+- Character role 16, `ps_hflash_edge_ex` (the heat-action edge flash) with `vs_hflash_edge_ex`
+  and its gore, gore+wrinkle, cloth and cloth+gore VS (the last four taken from the shader
+  archive, `lpn-par extract`), any blend state and vertex layout: 0 px / within 1/255
+  (~14,000 draws). `LPN_CHARACTER_HFLASH=0` off.
+- Material role 36 `r_o1dut_m(vr)2du`: within 1/255 (~3,300 draws).
