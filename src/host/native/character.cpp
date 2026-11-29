@@ -1056,6 +1056,23 @@ constexpr Load kPsO1dzt[] = {
     P(0x1520, 4, cView, 0x230),
     P(0x1598, 1, cView, 0x22c),
 };
+// hflash edge: no deformation or fog, plus a separate per-bone flash weight.
+constexpr Load kVsHflash[] = {
+    V(0x11c, 4, cV10, 0x170),
+    V(0x120, 1, cV40, 0x000),
+    V(0x2d8, 4, cV30, 0x220),
+    V(0x2fc, 4, cV10, 0x160),
+    V(0x334, 4, cV0, 0x020),
+    V(0x338, 8, cV0, 0x000),
+    V(0x384, 8, cV30, 0x040),
+    V(0x388, 16, cV30, 0x000),
+    V(0x38c, 4, cV30, 0x060),
+};
+constexpr Load kPsHflash[] = {
+    P(0x1b0, 1, cFlags, 0x000),
+    P(0x214, 4, cView, 0x230),
+};
+
 #undef V
 #undef P
 
@@ -1144,13 +1161,17 @@ const Variant kVariants[] = {
      "#define EYE\n#define EYE_NO_ZT\n#define EYE_REF\n",
      kVsEyeRef, kPsEyeRef,
      {0, 0, 0x188, 0, 0x188}, 0xd1c, false, nullptr, {}, true}, // compare: within 1/255 (~400 draws)
+    {"ps_hflash_edge_ex.pso", "vs_hflash_edge_ex.vso", "",
+     kVsHflash, kPsHflash, {0x30, 0, 0, 0, 0x38},
+     0, true, nullptr, {}, true},
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
 constexpr int kSkinTtRole = 13;
 constexpr int kEyeO1dRole = 14;
 constexpr int kEyeRefRole = 15;
-static_assert(kEyeRefRole == kVariantCount && kEyeRefRole < 48);
+constexpr int kHflashRole = 16;
+static_assert(kHflashRole == kVariantCount && kHflashRole < 48);
 // Roles 1 and 2 with the translated pixel shaders' contraction and f16 export (as role 13): the
 // edge-mask target went from ~26,000 differing px per 10 s to ~40 (Fwha's compare run).
 // LPN_CHARACTER_CONTRACT=0 puts them back as they were.
@@ -1410,6 +1431,176 @@ void main() {
 #endif
     p4 = vec4(normal,lp.y);
     p5 = vec4(tangent,handed);
+}
+)";
+
+
+// VS 0x53c3b8800. Fetch decoding and boneRow are shared; the position path is
+// distinct: add the world offset to the anchor BEFORE accumulating translations.
+// Every arithmetic instruction uses the translated VS's precise boundary.
+constexpr const char* kHflashVs = R"(
+layout(location=6) out vec4 p6;
+layout(set=0,binding=10,std430) readonly buffer FlashWeights { uint w[]; } flash;
+void main() {
+    vec3 local = fetch(0u).xyz;
+    vec4 fw = fetch(1u);
+    uvec4 indices = fetchBits(2u);
+    vec4 en = fetch(3u), et = fetch(4u);
+    vec2 uv = fetch(5u).xy;
+    float sum = add(fw.y,fw.z);
+    sum = add(sum,fw.w);
+    vec4 weights = vec4(sub(1.0,sum),fw.yzw);
+    vec4 bone[12];
+    for (int k=0;k<4;++k)
+        for (int r=0;r<3;++r) bone[3*k+r] = boneRow(indices[k],uint(r));
+    vec3 M[3];
+    vec3 world;
+    for (int r=0;r<3;++r) M[r] = mul(bone[r].xyz,weights.x);
+    // Preserve even the source operand order of the translated instructions.
+    M[0] = mac(weights.y,bone[3].xyz,M[0]);
+    M[1] = vec3(mac(bone[4].x,weights.y,M[1].x),
+                mac(weights.y,bone[4].y,M[1].y),mac(weights.y,bone[4].z,M[1].z));
+    M[2] = vec3(mac(weights.y,bone[5].x,M[2].x),
+                mac(bone[5].y,weights.y,M[2].y),mac(weights.y,bone[5].z,M[2].z));
+    for (int r=0;r<3;++r) M[r] = mac(weights.z,bone[6+r].xyz,M[r]);
+    M[0] = vec3(mac(weights.w,bone[9].x,M[0].x),
+                mac(bone[9].y,weights.w,M[0].y),mac(bone[9].z,weights.w,M[0].z));
+    M[1] = mac(weights.w,bone[10].xyz,M[1]);
+    M[2] = vec3(mac(weights.w,bone[11].x,M[2].x),
+                mac(bone[11].y,weights.w,M[2].y),mac(bone[11].z,weights.w,M[2].z));
+    for (int r=0;r<3;++r) {
+        precise float anchor = floor(bone[r].w);
+        float fraction = sub(bone[r].w,anchor);
+        float t = add(F(V10,0x170+4*r),anchor);
+        t = mac(weights.x,fraction,t);
+        t = mac(weights.y,sub(bone[3+r].w,anchor),t);
+        t = mac(weights.z,sub(bone[6+r].w,anchor),t);
+        t = mac(weights.w,sub(bone[9+r].w,anchor),t);
+        t = mac(M[r].x,local.x,t);
+        t = mac(M[r].y,local.y,t);
+        world[r] = mac(M[r].z,local.z,t);
+    }
+    uint flags = U(V40,0);
+    vec3 q = world;
+    if (!(has(flags,0x80000u) && !has(flags,0x100000u)))
+        q = sub(world,F3(V30,0x220));
+    vec3 lp = world;
+    if (has(flags,0x80000u)) lp = add(F3(V10,0x160),world);
+    vec3 e;
+    for (int r=0;r<3;++r) e[r] = D3(F3(V30,0x40+16*r),q);
+    vec4 clip;
+    for (int r=0;r<4;++r) {
+        vec4 P = F4(V30,16*r);
+        float t = mac(P.x,e.x,P.w);
+        t = mac(P.y,e.y,t);
+        clip[r] = mac(P.z,e.z,t);
+    }
+    gl_Position = clip;
+    // The translator's post-export adjustment has NO precise qualifier.
+    if (cb.c[455].z != 0u) gl_Position.z = (gl_Position.z+gl_Position.w)*0.5;
+
+    // Transform each skinned matrix column into view space before applying
+    // the decoded normal/tangent (reassociation changes the result).
+    vec3 columns[3];
+    for (int j=0;j<3;++j)
+        for (int r=0;r<3;++r) {
+            vec3 V = F3(V30,0x40+16*r);
+            float t = mul(V.x,M[0][j]);
+            t = mac(V.y,M[1][j],t);
+            columns[j][r] = mac(V.z,M[2][j],t);
+        }
+    float decode = B(0x40008102u);
+    vec3 on = mac(decode,en.xyz,vec3(-1.0));
+    vec3 ot = mac(decode,et.xyz,vec3(-1.0));
+    vec3 normal = mul(columns[0],on.x);
+    normal = mac(on.y,columns[1],normal);
+    normal = mac(on.z,columns[2],normal);
+    vec3 tangent = mul(columns[0],ot.x);
+    tangent = vec3(mac(columns[1].x,ot.y,tangent.x),
+                   mac(columns[1].y,ot.y,tangent.y),mac(ot.y,columns[1].z,tangent.z));
+    tangent = vec3(mac(columns[2].x,ot.z,tangent.x),
+                   mac(ot.z,columns[2].y,tangent.y),mac(ot.z,columns[2].z,tangent.z));
+    vec3 viewPosition;
+    for (int r=0;r<3;++r) {
+        vec4 V = F4(V30,0x40+16*r);
+        float t = mac(V.x,lp.x,V.w);
+        t = mac(V.y,lp.y,t);
+        viewPosition[r] = mac(V.z,lp.z,t);
+    }
+    // These four loads use the SECOND palette, with the original fw.x,
+    // not the residual weight used for the skinned position.
+    uint base = cb.c[460].x;
+    float coverage = mul(fw.x,B(flash.w[base+4u*indices.x]));
+    coverage = mac(fw.y,B(flash.w[base+4u*indices.y]),coverage);
+    coverage = mac(fw.z,B(flash.w[base+4u*indices.z]),coverage);
+    coverage = mac(fw.w,B(flash.w[base+4u*indices.w]),coverage);
+    p0 = vec4(uv,0.0,0.0);
+    p1 = vec4(normal,0.0);
+    p2 = vec4(tangent,mac(decode,et.w,-1.0));
+    p3 = vec4(viewPosition,0.0);
+    p4 = F4(V0,0);
+    p5 = vec4(F3(V0,0x10),coverage);
+    p6 = vec4(F3(V0,0x20),0.0);
+}
+)";
+
+std::string hflashVsSource() {
+    const std::string shared = kVs;
+    return std::string(kHeader) + shared.substr(0,shared.find("void main()")) + kHflashVs;
+}
+
+// PS 0x53c41a500: composed through contracted(), so neither the arithmetic
+// helpers nor this body introduce precise. Export uses GLSL packHalf2x16.
+constexpr const char* kHflashFs = R"(
+layout(set=0,binding=8) uniform sampler2D tex[15];
+layout(location=0) in vec4 a0;
+layout(location=1) in vec4 a1;
+layout(location=2) in vec4 a2;
+layout(location=3) in vec4 a3;
+layout(location=4) in vec4 a4;
+layout(location=5) in vec4 a5;
+layout(location=6) in vec4 a6;
+layout(location=0) out vec4 o0;
+void main() {
+    vec2 nxy = texture(tex[0],a0.xy*cf(441).xy).xy;
+    float mask = texture(tex[4],a0.xy*cf(443).xy).a;
+    vec3 N = a1.xyz, T = a2.xyz;
+    float by = mac(T.z,-N.x,mul(N.z,T.x));
+    by = mul(a2.w,by);
+    float bx = mac(T.y,-N.z,mul(N.y,T.z));
+    bx = mul(a2.w,bx);
+    float bz = mac(T.x,-N.y,mul(N.x,T.y));
+    bz = mul(a2.w,bz);
+    float viewLength = inversesqrt(D3(a3.xyz,a3.xyz));
+    float nx = mac(2.0,nxy.x,-1.0), ny = mac(2.0,nxy.y,-1.0);
+    vec3 n = mul(T,nx);
+    n = mac(ny,vec3(bx,by,bz),n);
+    float nz = sqrt(sat(sub(1.0,mac(ny,ny,mul(nx,nx)))));
+    n = mac(nz,N,n);
+    float normalLength = inversesqrt(D3(n,n));
+    float facing = mul(a3.x,n.x);
+    facing = mac(a3.y,n.y,facing);
+    facing = mac(n.z,a3.z,facing);
+    facing = mul(normalLength,facing);
+    float rim = mac(-abs(viewLength),abs(facing),1.0);
+    rim = exp2(mul(log2(abs(rim)),a4.x));
+    float amount = sat(mac(sub(a4.z,a4.y),rim,a4.y));
+    vec3 color = mac(amount,sub(a5.xyz,a6.xyz),a6.xyz);
+    float alpha = mul(a4.w,a5.w);
+    float scale = mul(a5.w,mask);
+    color = mul(scale,color);
+    alpha = mul(alpha,mask);
+    if (has(U(Flags,0),0x800000u)) {
+        vec4 blend = F4(View,0x230);
+        color = mac(blend.w,color,blend.rgb);
+        color = mac(-blend.rgb,blend.w,color);
+        alpha = mul(blend.w,alpha);
+    }
+    vec4 v = vec4(color,alpha);
+    v = vec4(unpackHalf2x16(packHalf2x16(v.xy)),
+             unpackHalf2x16(packHalf2x16(v.zw)));
+    uint s = cb.c[455].x;
+    o0 = vec4(v[s&3u],v[(s>>2)&3u],v[(s>>4)&3u],v[(s>>6)&3u]);
 }
 )";
 
@@ -3742,18 +3933,40 @@ public:
     bool draw(int role, const Draw& d, Gpu& gpu) override {
         if (role < 1 || role > kVariantCount) return false;
         const Variant& var = kVariants[role - 1];
+        const bool hflash = role == kHflashRole;
+        static const bool hflashOn = [] {
+            const char* e = std::getenv("LPN_CHARACTER_HFLASH");
+            return !e || e[0] != '0';
+        }();
+        if (hflash && !hflashOn) return decline(role, "LPN_CHARACTER_HFLASH=0");
         if (var.unmatched && !d.compareCopy)
             return decline(role, "not yet matched (drawn into compare copies only)");
         const bool alternate = d.vsName && var.alternateVs && named(*d.vsName, var.alternateVs);
         const auto vsLoads = alternate ? var.alternateVsLoads : var.vsLoads;
-        if (!d.vsName || ((role == kEyeO1dRole || role == kEyeRefRole) ? *d.vsName != var.vs
+        if (!d.vsName || ((role == kEyeO1dRole || role == kEyeRefRole || hflash) ? *d.vsName != var.vs
                                               : (!named(*d.vsName, var.vs) && !alternate)))
             return decline(role, "another vertex shader");
         if (d.upscaler) return decline(role, "an upscaler is on");
         if (d.pixelPositions) return decline(role, "positions in pixels");
         if (d.depthBias) return decline(role, "a polygon offset");
-        if (d.colorCount != 2 || !d.color[0].view || !d.color[1].view || !d.depth.view)
-            return decline(role, "not two colour targets with depth");
+        const uint32_t colorCount = hflash ? 1 : 2;
+        if (d.colorCount != colorCount || !d.color[0].view ||
+            (!hflash && !d.color[1].view) || !d.depth.view)
+            return decline(role, hflash ? "not one colour target with depth" :
+                                         "not two colour targets with depth");
+        if (hflash) {
+            const auto& b = d.blendState[0];
+            const auto& z = d.depthStencil;
+            if (d.color[0].format != VK_FORMAT_R8G8B8A8_UNORM || d.writeMask != 0x7 ||
+                !b.blendEnable || b.srcColorBlendFactor != VK_BLEND_FACTOR_ONE ||
+                b.dstColorBlendFactor != VK_BLEND_FACTOR_ONE || b.colorBlendOp != VK_BLEND_OP_ADD ||
+                b.srcAlphaBlendFactor != VK_BLEND_FACTOR_ONE || b.dstAlphaBlendFactor != VK_BLEND_FACTOR_ONE ||
+                b.alphaBlendOp != VK_BLEND_OP_ADD)
+                return decline(role, "not the additive RGB hflash state");
+            if (!z.depthTestEnable || z.depthWriteEnable || z.depthCompareOp != VK_COMPARE_OP_LESS_OR_EQUAL ||
+                z.stencilTestEnable || z.depthBoundsTestEnable)
+                return decline(role, "not the hflash scene depth test");
+        }
         if (d.instances != 1) return decline(role, "instanced");
         if (d.primitive != 4) return decline(role, "not a triangle list");
         if (d.indexed && (!d.index.buffer ||
@@ -3806,11 +4019,15 @@ public:
         const int inputCount = skinTt ? 8 : eyeO1d ? 5 : 6;
         const VertexBuffer* slot[8] = {};
         const VertexBuffer* palette = nullptr;
+        const VertexBuffer* flashWeights = nullptr;
         for (const VertexBuffer& v : d.vertex) {
             if (v.slot >= 0 && v.slot < inputCount && v.components) {
                 if (slot[v.slot]) return decline(role, "duplicate vertex input");
                 slot[v.slot] = &v;
-            } else if (v.slot < 0 && v.pc == 0x74) {
+            } else if (hflash && v.slot < 0 && v.pc == 0x310) {
+                if (flashWeights) return decline(role, "ambiguous flash weights");
+                flashWeights = &v;
+            } else if (v.slot < 0 && v.pc == (hflash ? 0x7cu : 0x74u)) {
                 if (palette) return decline(role, "ambiguous palette");
                 palette = &v;
             }
@@ -3830,6 +4047,7 @@ public:
                               i, v->dfmt, v->nfmt, v->stride, v->dstSel, v->components, v->indexVgpr);
                 return decline(role, why);
             }
+            if (hflash && v->stride != 60) return decline(role, "not the stride-60 hflash mesh");
             const uint64_t offset = uint64_t(v->data.byteOffset) + v->offset;
             if (offset > UINT32_MAX) return decline(role, "a vertex offset overflow");
             const uint32_t at = i < 6 ? cFetch + i : cFetchExtra + i - 6;
@@ -3843,6 +4061,12 @@ public:
         if (palette->stride != 16 || palette->offset || palette->data.byteOffset % 4)
             return decline(role, "a palette address layout it does not read exactly");
         c[cPalette][0] = palette->data.byteOffset / 4;
+        if (hflash) {
+            if (!flashWeights || !flashWeights->data.buffer || flashWeights->stride != 16 ||
+                flashWeights->offset || flashWeights->data.byteOffset % 4)
+                return decline(role, "no exact flash-weight palette at vertex PC 0x310");
+            c[cFetchExtra][0] = flashWeights->data.byteOffset / 4;
+        }
 
         std::array<VkDescriptorImageInfo, kTextures> images{};
         for (int t = 0; t < kTextures; ++t) {
@@ -3869,7 +4093,7 @@ public:
                 return decline(role, "a scaled cube texture");
             cube = {x->sampler,x->view,VK_IMAGE_LAYOUT_GENERAL};
         }
-        for (int i = 0; i < 2; ++i) {
+        for (uint32_t i = 0; i < colorCount; ++i) {
             int32_t sw[4];
             swizzle(d.color[i], sw);
             c[cOut][i] = uint32_t(sw[0] | sw[1] << 2 | sw[2] << 4 | sw[3] << 6);
@@ -3895,13 +4119,15 @@ public:
         if (skinTt)
             for (int i = 6; i < 8; ++i)
                 buffers[i + 2] = {slot[i]->data.buffer, slot[i]->data.offset, slot[i]->data.range};
+        if (hflash)
+            buffers[8] = {flashWeights->data.buffer, flashWeights->data.offset, flashWeights->data.range};
         const VkViewport viewport = d.vkViewport;
         const VkRect2D scissor{{d.scissor[0], d.scissor[1]},
                               {uint32_t(d.scissor[2]), uint32_t(d.scissor[3])}};
         std::array<uint32_t, 6> st;
         for (int i = 0; i < 2; ++i) st[i * 3] = d.stencilRef[i], st[i * 3 + 1] = d.stencilCompare[i], st[i * 3 + 2] = d.stencilWrite[i];
-        gpu.beginRendering(d.color, 2, d.depth, d.hasStencil);
-        gpu.record([pipe, layout = layout_, buffers, images, cube, skinTt, viewport, scissor,
+        gpu.beginRendering(d.color, colorCount, d.depth, d.hasStencil);
+        gpu.record([pipe, layout = layout_, buffers, images, cube, skinTt, hflash, viewport, scissor,
                     index = d.index, firstIndex = d.firstIndex, indexed = d.indexed,
                     indexType = d.indexType, count = d.count, st, bc = std::to_array(d.blendConstants),
                     pushSet = gpu.pushDescriptorSet()](VkCommandBuffer cmd) {
@@ -3936,8 +4162,8 @@ public:
                 writes[9].pImageInfo = &cube;
             }
             uint32_t writeCount = cube.imageView ? 10 : 9;
-            if (skinTt) {
-                for (uint32_t i = 0; i < 2; ++i) {
+            if (skinTt || hflash) {
+                for (uint32_t i = 0; i < (hflash ? 1u : 2u); ++i) {
                     auto& w = writes[writeCount++];
                     w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                     w.dstBinding = 10 + i;
@@ -4132,6 +4358,7 @@ private:
         std::string vsSource = role == kO1dztRole
             ? header + "#define main characterMain\n" + kVs + kO1dztVsSuffix
             : header + defines + kVs;
+        if (role == kHflashRole) vsSource = hflashVsSource();
         if (role == kSkinTtRole) vsSource = skinTtSource(std::move(vsSource), true);
         if (role == kEyeO1dRole) vsSource = eyeO1dSource(std::move(vsSource), true);
         if (role == kEyeRefRole) vsSource = eyeRefSource(std::move(vsSource), true);
@@ -4140,6 +4367,7 @@ private:
             "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" +
             header.substr(header.find('\n') + 1);
         std::string fsSource = fsHeader + defines + (role == kO1dztRole ? kO1dztFs : kFs);
+        if (role == kHflashRole) fsSource = contracted(header + kHflashFs);
         if (role == kSkinTtRole) fsSource = skinTtSource(std::move(fsSource), false);
         if (role == kEyeO1dRole) fsSource = eyeO1dSource(std::move(fsSource), false);
         if (role == kEyeRefRole) fsSource = eyeRefSource(std::move(fsSource), false);
@@ -4180,7 +4408,7 @@ private:
         attachments[0].colorWriteMask = d.writeMask & 0xf;
         attachments[1].colorWriteMask = (d.writeMask >> 4) & 0xf;
         VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        blend.attachmentCount = 2;
+        blend.attachmentCount = role == kHflashRole ? 1 : 2;
         blend.pAttachments = attachments;
         const VkDynamicState dynamic[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
                                           VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
@@ -4190,7 +4418,7 @@ private:
         dy.pDynamicStates = dynamic;
         const VkFormat colors[] = {d.color[0].format, d.color[1].format};
         VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        rendering.colorAttachmentCount = 2;
+        rendering.colorAttachmentCount = role == kHflashRole ? 1 : 2;
         rendering.pColorAttachmentFormats = colors;
         rendering.depthAttachmentFormat = d.depth.format;
         if (d.hasStencil) rendering.stencilAttachmentFormat = d.depth.format;
