@@ -1310,7 +1310,7 @@ private:
         if (csdw) {
             static const bool on=[] { const char* e=std::getenv("LPN_PREPASS_CSDW"); return !e || *e!='0'; }();
             if (!on) return decline(role,"off (LPN_PREPASS_CSDW=0)");
-            if (!d.compareCopy) return decline(role,"CSDW is compare-copy only");
+            // compare: within 1/255 (~5,400 draws)
         }
         const bool tree=role==kTreePt; // the tree prepass matched too (0 px over ~900 draws)
         // Matched in Fwha's compare run (shadow receivers 0 px and within 1/255, skinned depth 0 px over
