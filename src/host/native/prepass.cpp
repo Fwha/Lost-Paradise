@@ -382,6 +382,77 @@ v0 = packHalf2x16(vec2(F(v0), 1.0));
 }
 )";
 
+// Hair keeps the translated alpha-survival branch around its implicit normal
+// sample. Keep kSkinFs unchanged: the opaque shader's complete source is a key.
+constexpr const char* kSkinHairFs = R"(
+layout(location = 0) in vec4 n;
+layout(location = 1) in vec4 t;
+layout(location = 2) in vec4 tangent;
+layout(set = 0, binding = 8) uniform sampler2D normalMap;
+layout(set = 0, binding = 9) uniform sampler2D mask0;
+layout(set = 0, binding = 10) uniform sampler2D mask1;
+layout(location = 0) out vec4 color;
+float F(uint x) { return uintBitsToFloat(x); }
+uint U(float x) { return floatBitsToUint(x); }
+uint sat(float x, bool c) { return U(c ? clamp(x, 0.0, 1.0) : x); }
+void main() {
+    float maskZ = texture(mask0, t.xy).z;
+    float maskW = texture(mask1, t.xy).w;
+    uint alpha = sat(maskW * maskZ + (-p.off.w), false);
+    // Match the translated PS's pc == 0x60 branch and implicit image_sample.
+    // Hoisting textureGrad ahead of this branch changes derivative selection.
+    if (!(F(0u) > F(alpha))) {
+    vec2 sampleRG = texture(normalMap, t.xy).xy;
+    uint v0, v1, v2 = U(sampleRG.x), v3 = U(sampleRG.y);
+    uint v4 = U(n.z), v5 = U(n.y), v6 = U(tangent.z);
+    uint v7 = U(tangent.y), v8 = U(n.x), v9 = U(tangent.x);
+    uint v10, v11, v12 = U(tangent.w), v13;
+v10 = sat(F(v5) * F(v6), false);
+v1 = sat(F(v4) * F(v9), false);
+v10 = sat(F(v7) * (-F(v4)) + F(v10), false);
+v11 = sat(F(v12) * F(v10), false);
+v0 = sat(F(v8) * F(v7), false);
+v1 = sat(F(v6) * (-F(v8)) + F(v1), false);
+v10 = sat(F(v12) * F(v1), false);
+v0 = sat(F(v9) * (-F(v5)) + F(v0), false);
+v1 = sat(F(v12) * F(v0), false);
+v0 = 0x3efefeffu;
+v12 = sat(2.0 * F(v2) + -1.0, false);
+v13 = sat(F(v12) * F(v12), false);
+v2 = sat(2.0 * F(v3) + -1.0, false);
+v13 = sat(F(v2) * F(v2) + F(v13), false);
+v3 = sat(1.0 - F(v13), true);
+v9 = sat(F(v9) * F(v12), false);
+v3 = sat(sqrt(F(v3)), false);
+v13 = sat(F(v11) * F(v2) + F(v9), false);
+v7 = sat(F(v7) * F(v12), false);
+v13 = sat(F(v3) * F(v8) + F(v13), false);
+v8 = sat(F(v6) * F(v12), false);
+v7 = sat(F(v2) * F(v10) + F(v7), false);
+v6 = sat(F(v13) * F(v13), false);
+v7 = sat(F(v3) * F(v5) + F(v7), false);
+v8 = sat(F(v2) * F(v1) + F(v8), false);
+v6 = sat(F(v7) * F(v7) + F(v6), false);
+v8 = sat(F(v3) * F(v4) + F(v8), false);
+v6 = sat(F(v8) * F(v8) + F(v6), false);
+v2 = sat(inversesqrt(F(v6)), false);
+v3 = sat(F(v2) * F(v13), false);
+v4 = sat(F(v2) * F(v7), false);
+v1 = sat(F(v2) * F(v8), false);
+v2 = sat(F(v0) * F(v3) + F(0x3efefeffu), false);
+v3 = sat(F(v0) * F(v4) + F(0x3efefeffu), false);
+v0 = sat(F(v0) * F(v1) + F(0x3efefeffu), false);
+v1 = packHalf2x16(vec2(F(v2), F(v3)));
+v0 = packHalf2x16(vec2(F(v0), 1.0));
+    vec4 v = vec4(unpackHalf2x16(v1), unpackHalf2x16(v0));
+    uint s = p.pos.w;
+    color = vec4(v[s & 3u], v[(s >> 2) & 3u], v[(s >> 4) & 3u], v[(s >> 6) & 3u]);
+    return;
+    }
+    discard;
+}
+)";
+
 // Compare-only longtail families. Fetch c[0..6] follows skin_fetch.h;
 // c[7..18]: cascade rows, c[19]: secondary object offset,
 // c[20]: cascade weights, c[21]: PCF radii, c[22..24]: character rows,
@@ -744,8 +815,18 @@ public:
         // 1/255) and is drawn (LPN_PREPASS_SKIN=0 leaves it to the translated renderer); the hair's
         // normals still differ: compare copies only.
         static const bool skinOn = [] { const char* e = std::getenv("LPN_PREPASS_SKIN"); return !e || *e != '0'; }();
-        if (role == kSkinOpaque && !skinOn && !d.compareCopy) return decline(role, "off (LPN_PREPASS_SKIN=0)");
-        if (role == kSkinHair && !d.compareCopy) return decline(role, "not yet matched (drawn into compare copies only)");
+        // The hair matched too once its normal map was sampled as the program does (~12,500 draws within 1/255).
+        if (skin && !skinOn && !d.compareCopy) return decline(role, "off (LPN_PREPASS_SKIN=0)");
+        // The translated pixel shader honours each input's SPI_PS_INPUT_CNTL (which VS export it reads,
+        // or a default value); this port assumes inputs 0..2 read exports 0..2 (all hair draws seen do).
+        if (role == kSkinHair)
+            for (uint32_t i = 0; i < 3; ++i)
+                if ((d.psInputCntl[i] & 0x3f) != i || (d.psInputCntl[i] & 0x400)) { // another export, a default, or flat shading
+                    char why[128];
+                    std::snprintf(why, sizeof why, "PS input routing: cntl 0x%x 0x%x 0x%x",
+                                  d.psInputCntl[0], d.psInputCntl[1], d.psInputCntl[2]);
+                    return decline(role, why);
+                }
         const char* vs = skin ? (alpha ? "vs_normal_skin_n_pt.vso" : "vs_normal_skin_n.vso") :
                                (alpha ? "vs_normal_rigid_pt.vso" : "vs_normal_rigid.vso");
         if (!d.vsName || *d.vsName != vs) return decline(role, "another vertex shader");
@@ -1367,7 +1448,7 @@ private:
             skin ? std::string(kSkinVs) + kSkinFetch + kSkinMain : std::string(kVs);
         const VkShaderModule vsm = gpu.shader(std::string(kHeader) + defs + vertex, Gpu::Stage::Vertex);
         const VkShaderModule fsm = gpu.shader(std::string(kHeader) + defs +
-            (role==kTreePt ? kTreeFs : family ? kLongtailFs : skin ? kSkinFs : kFs), Gpu::Stage::Fragment);
+            (role==kTreePt ? kTreeFs : family ? kLongtailFs : role==kSkinHair ? kSkinHairFs : skin ? kSkinFs : kFs), Gpu::Stage::Fragment);
         if (!vsm || !fsm) return out = VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo st[2]{};
         st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vsm, "main", nullptr};
