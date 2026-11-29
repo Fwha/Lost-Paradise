@@ -1691,7 +1691,7 @@ const Variant kVariants[] = {
      {0x38, 0x15c, 0x1e8, 0x8e8, 0x8e0, 0x9ac, 0xe3c, 0xd84, 0xd8c, 0}, 8, 0x804, false, 0x644}, // compare: within 1/255 (~1,500 draws)
     {"r_a1x.fxo", "", kPsLoadsA1x, count(kPsLoadsA1x), {0, 0, 0, 0, 0x24}, 9, 0}, // compare: at most 2/255 (~7,300 draws)
     {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kPsLoadsPlantAg, count(kPsLoadsPlantAg), {0, 0xd0, 0, 0x614, 0x584, 0, 0, 0x98c, 0x994, 0}, 10, 0}, // compare: within 1/255 (~170 draws)
-    {"r_p1du.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define SPECULAR_GREEN\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1du, count(kPsLoadsP1du), {0, 0xa0, 0, 0x64c, 0x690, 0x6e0, 0, 0xae8, 0xaf0, 0}, 5, 0, true},
+    {"r_p1du.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define SPECULAR_GREEN\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1du, count(kPsLoadsP1du), {0, 0xa0, 0, 0x64c, 0x690, 0x6e0, 0, 0xae8, 0xaf0, 0}, 5, 0, false}, // compare: within 1/255 (~620 draws)
 };
 
 constexpr int kVariantCount = 28;
