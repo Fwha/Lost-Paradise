@@ -827,6 +827,152 @@ constexpr Load kVsEye[] = {
     V(0x5b4, 8, cV30, 0x0),
     V(0x5b8, 4, cV30, 0x20),
 };
+// s_o1d[eye][aref].fxo: PS 0x53c642700 / VS 0x53c641f00.
+constexpr Load kPsEyeO1d[] = {
+    P(0x01c, 1, cP60, 0x0dc),
+    P(0x074, 4, cP60, 0x0d0),
+    P(0x078, 4, cP60, 0x050),
+    P(0x0d4, 4, cP60, 0x090),
+    P(0x128, 1, cFlags, 0x000),
+    P(0x134, 2, cView, 0x218),
+    P(0x19c, 4, cP10, 0x0f0),
+    P(0x1d8, 4, cP30, 0x080),
+    P(0x244, 4, cP30, 0x0a0),
+    P(0x248, 4, cP30, 0x020),
+    P(0x318, 4, cP30, 0x0b0),
+    P(0x31c, 4, cP30, 0x030),
+    P(0x3fc, 4, cP30, 0x0c0),
+    P(0x400, 4, cP30, 0x040),
+    P(0x4e0, 4, cP30, 0x0d0),
+    P(0x4e4, 4, cP30, 0x050),
+    P(0x5c4, 4, cP30, 0x0a0),
+    P(0x5c8, 1, cP30, 0x02c),
+    P(0x654, 4, cP30, 0x0b0),
+    P(0x658, 1, cP30, 0x03c),
+    P(0x6e4, 4, cP30, 0x0c0),
+    P(0x6e8, 1, cP30, 0x04c),
+    P(0x780, 4, cP30, 0x0d0),
+    P(0x784, 1, cP30, 0x05c),
+    P(0x810, 4, cP70, 0x060),
+    P(0x814, 8, cP90, 0x040),
+    P(0x81c, 16, cView, 0x030),
+    P(0x820, 16, cP20, 0x570),
+    P(0x828, 4, cP20, 0x5b0),
+    P(0x870, 1, cView, 0x22c),
+    P(0xa08, 16, cP20, 0x530),
+    P(0xa10, 16, cP20, 0x4f0),
+    P(0xa1c, 4, cP30, 0x060),
+    P(0xa70, 4, cP30, 0x090),
+    P(0xab4, 2, cP90, 0x130),
+    P(0xab8, 4, cP90, 0x060),
+    P(0xb50, 4, cP30, 0x0e0),
+    P(0xb64, 8, cP30, 0x000),
+    P(0xbd4, 4, cView, 0x000),
+    P(0xbe8, 8, cP70, 0x090),
+    P(0xc34, 4, cView, 0x070),
+    P(0xd04, 8, cP60, 0x000),
+    P(0xd24, 4, cP10, 0x000),
+    P(0xd70, 4, cP60, 0x110),
+    P(0xd8c, 2, cP0, 0x040),
+    P(0xd90, 1, cP0, 0x048),
+    P(0xe68, 1, cP0, 0x00c),
+    P(0x1040, 16, cP0, 0x000),
+    P(0x1170, 4, cView, 0x220),
+    P(0x1174, 8, cP10, 0x010),
+    P(0x1204, 1, cP70, 0x09c),
+    P(0x1208, 1, cP50, 0x01c),
+    P(0x120c, 1, cP60, 0x00c),
+    P(0x1210, 4, cP10, 0x030),
+    P(0x1260, 4, cView, 0x230),
+};
+constexpr Load kVsEyeO1d[] = {
+    V(0x114, 1, cV0, 0x12c),
+    V(0x2d8, 4, cV0, 0x0d0),
+    V(0x2dc, 4, cV0, 0x050),
+    V(0x2e0, 4, cV0, 0x090),
+    V(0x35c, 1, cV40, 0x000),
+    V(0x360, 4, cV10, 0x170),
+    V(0x3b0, 4, cV30, 0x220),
+    V(0x3d4, 4, cV10, 0x160),
+    V(0x410, 16, cV30, 0x030),
+    V(0x414, 4, cV30, 0x220),
+    V(0x48c, 4, cVF1, 0x080),
+    V(0x490, 16, cVF0, 0x040),
+    V(0x5b4, 8, cV30, 0x000),
+    V(0x5b8, 4, cV30, 0x020),
+};
+// s_a1[ref][eye].fxo: PS 0x53c609a00 / VS 0x53c609300.
+constexpr Load kPsEyeRef[] = {
+    P(0x01c, 1, cP60, 0x0dc),
+    P(0x074, 4, cP60, 0x0d0),
+    P(0x078, 4, cP60, 0x050),
+    P(0x0d4, 4, cP60, 0x090),
+    P(0x124, 1, cFlags, 0x000),
+    P(0x178, 2, cView, 0x218),
+    P(0x1a0, 4, cP10, 0x0f0),
+    P(0x1dc, 4, cP30, 0x080),
+    P(0x248, 4, cP30, 0x0a0),
+    P(0x24c, 4, cP30, 0x020),
+    P(0x31c, 4, cP30, 0x0b0),
+    P(0x320, 4, cP30, 0x030),
+    P(0x3fc, 4, cP30, 0x0c0),
+    P(0x400, 4, cP30, 0x040),
+    P(0x4dc, 4, cP30, 0x0d0),
+    P(0x4e0, 4, cP30, 0x050),
+    P(0x5bc, 4, cP30, 0x0a0),
+    P(0x5c0, 1, cP30, 0x02c),
+    P(0x64c, 4, cP30, 0x0b0),
+    P(0x650, 1, cP30, 0x03c),
+    P(0x6dc, 4, cP30, 0x0c0),
+    P(0x6e0, 1, cP30, 0x04c),
+    P(0x778, 4, cP30, 0x0d0),
+    P(0x77c, 1, cP30, 0x05c),
+    P(0x804, 4, cP70, 0x060),
+    P(0x808, 8, cP90, 0x040),
+    P(0x80c, 16, cView, 0x030),
+    P(0x850, 16, cP20, 0x570),
+    P(0x858, 4, cP20, 0x5b0),
+    P(0x8ec, 16, cP20, 0x4f0),
+    P(0x938, 4, cP30, 0x060),
+    P(0x9e8, 4, cP30, 0x0e0),
+    P(0x9ec, 4, cP30, 0x090),
+    P(0xa18, 16, cP20, 0x530),
+    P(0xa9c, 2, cP0, 0x040),
+    P(0xab0, 4, cP90, 0x060),
+    P(0xb08, 2, cP90, 0x130),
+    P(0xb0c, 1, cView, 0x22c),
+    P(0xb34, 8, cP70, 0x090),
+    P(0xb40, 8, cP30, 0x000),
+    P(0xb54, 4, cView, 0x070),
+    P(0xb8c, 4, cView, 0x000),
+    P(0xbb0, 1, cP0, 0x048),
+    P(0xbb4, 1, cP0, 0x00c),
+    P(0xbe4, 8, cP60, 0x000),
+    P(0xd70, 4, cP60, 0x110),
+    P(0xdbc, 1, cP10, 0x000),
+    P(0xfc8, 16, cP0, 0x000),
+    P(0x1098, 1, cP70, 0x080),
+    P(0x10bc, 1, cP70, 0x09c),
+    P(0x10d4, 4, cP10, 0x030),
+    P(0x10d8, 1, cP50, 0x01c),
+    P(0x10dc, 1, cP60, 0x00c),
+    P(0x1140, 1, cView, 0x23c),
+};
+constexpr Load kVsEyeRef[] = {
+    V(0x100, 1, cV0, 0x12c),
+    V(0x2bc, 4, cV0, 0x0d0),
+    V(0x2c0, 4, cV0, 0x050),
+    V(0x2cc, 4, cV0, 0x090),
+    V(0x34c, 1, cV40, 0x000),
+    V(0x350, 4, cV10, 0x170),
+    V(0x3a0, 4, cV30, 0x220),
+    V(0x3c4, 4, cV10, 0x160),
+    V(0x3f4, 16, cV30, 0x030),
+    V(0x43c, 4, cVF0, 0x040),
+    V(0x4e8, 8, cV30, 0x000),
+    V(0x4ec, 4, cV30, 0x020),
+    V(0x4f0, 4, cV30, 0x220),
+};
 // The mouth VS has the same skinning and varyings, then scales param0.xyz.
 constexpr Load kVsMouth[] = {
     V(0x114, 1, cV0, 0x12c),
@@ -989,11 +1135,22 @@ const Variant kVariants[] = {
      {0x1d0, 0x1e0, 0x154, 0xc88, 0xfd8, 0xfb4,
       0xe64, 0xe6c, 0xe5c, 0x1608, 0x17d0, 0x17e8,
       0x1610, 0x16a8, 0x16c0, 0x1d8}, 0, false}, // compare: 2 px of target 1, colour within 1/255 (~1,500 draws)
+    {"s_o1d[eye][aref].fxo", "s_o1d[eye][aref].fxo", "#define EYE\n#define EYE_NO_ZT\n",
+     kVsEyeO1d, kPsEyeO1d,
+     {0, 0, 0x184, 0, 0xd7c, 0xd84, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0xcb4, false, // compare: 0 px (~550 draws)
+     nullptr, {}, true},
+    // Two samples: conditional screen shadow and reflection cube; compare copies only.
+    {"s_a1[ref][eye].fxo", "s_a1[ref][eye].fxo",
+     "#define EYE\n#define EYE_NO_ZT\n#define EYE_REF\n",
+     kVsEyeRef, kPsEyeRef,
+     {0, 0, 0x188, 0, 0x188}, 0xd1c, false, nullptr, {}, true}, // compare: within 1/255 (~400 draws)
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
 constexpr int kSkinTtRole = 13;
-static_assert(kSkinTtRole == kVariantCount && kSkinTtRole < 48);
+constexpr int kEyeO1dRole = 14;
+constexpr int kEyeRefRole = 15;
+static_assert(kEyeRefRole == kVariantCount && kEyeRefRole < 48);
 // Roles 1 and 2 with the translated pixel shaders' contraction and f16 export (as role 13): the
 // edge-mask target went from ~26,000 differing px per 10 s to ~40 (Fwha's compare run).
 // LPN_CHARACTER_CONTRACT=0 puts them back as they were.
@@ -3336,6 +3493,215 @@ R"(    // 0x2b4-0x344: weight the first normal toward 0.5, then overlay.
     return source;
 }
 
+// Compose only this role so all existing GLSL sources stay byte-identical.
+std::string eyeO1dSource(std::string source, bool vertex) {
+    const auto edit = [&](const char* from, const char* to) {
+        source.replace(source.find(from), std::strlen(from), to);
+    };
+    if (vertex) {
+        edit(R"(layout(location = 7) out vec4 p7;)",
+R"(#ifndef EYE_NO_ZT
+layout(location = 7) out vec4 p7;
+#endif)");
+        edit(R"(    vec4 en = fetch(3u), et = fetch(4u);
+    vec2 uv = fetch(5u).xy;)",
+R"(#ifdef EYE_NO_ZT
+    vec4 en = fetch(3u);
+    vec2 uv = fetch(4u).xy;
+#else
+    vec4 en = fetch(3u), et = fetch(4u);
+    vec2 uv = fetch(5u).xy;
+#endif)");
+        edit(R"(    vec3 ot = mac(decode,et.xyz,vec3(-1.0));)",
+R"(#ifndef EYE_NO_ZT
+    vec3 ot = mac(decode,et.xyz,vec3(-1.0));)");
+        edit(R"(    vec3 normal, tangent;)",
+R"(    vec3 normal, tangent;
+#else
+    vec3 normal;
+#endif)");
+        edit(R"(        tangent[r] = D3(M[r],ot);)",
+R"(#ifndef EYE_NO_ZT
+        tangent[r] = D3(M[r],ot);
+#endif)");
+        edit(R"(    p7 = vec4(away,0.0);)",
+R"(#ifndef EYE_NO_ZT
+    p7 = vec4(away,0.0);
+#endif)");
+        edit(R"(    p5 = vec4(tangent,handed);)",
+R"(#ifdef EYE_NO_ZT
+    p5 = vec4(away,0.0);
+#else
+    p5 = vec4(tangent,handed);
+#endif)");
+    } else {
+        edit(R"(layout(location = 7) in vec4 a7;)",
+R"(#ifndef EYE_NO_ZT
+layout(location = 7) in vec4 a7;
+#endif)");
+        edit(R"(    vec3 gn=a4.xyz, t=a5.xyz, bt;)",
+R"(#ifdef EYE_NO_ZT
+    vec3 N=NORM(a4.xyz);
+#else
+    vec3 gn=a4.xyz, t=a5.xyz, bt;)");
+        edit(R"(    vec3 N=NORM(un);
+    vec2 sh=vec2(1.0);)",
+R"(    vec3 N=NORM(un);
+#endif
+    vec2 sh=vec2(1.0);)");
+        edit(R"(    r7=halfLight; r11=a7.x; r13=a3.y;)",
+R"(#ifdef EYE_NO_ZT
+    r7=halfLight; r11=a5.x; r13=a3.y;
+#else
+    r7=halfLight; r11=a7.x; r13=a3.y;
+#endif)");
+        edit(R"(    r7 = a7.y;)",
+R"(#ifdef EYE_NO_ZT
+    r7 = a5.y;
+#else
+    r7 = a7.y;
+#endif)");
+        edit(R"(    r12 = a7.z;)",
+R"(#ifdef EYE_NO_ZT
+    r12 = a5.z;
+#else
+    r12 = a7.z;
+#endif)");
+        edit(R"(    sampleValue = at(1,a2.xy); r9 = sampleValue.x; r10 = sampleValue.y; r11 = sampleValue.z; r12 = sampleValue.w;)",
+R"(#ifdef EYE_NO_ZT
+    r9 = 1.0; r10 = 1.0; r11 = 1.0; r12 = 1.0;
+#else
+    sampleValue = at(1,a2.xy); r9 = sampleValue.x; r10 = sampleValue.y; r11 = sampleValue.z; r12 = sampleValue.w;
+#endif)");
+        edit(R"(    sampleValue = at(5,rasterUV); r17 = sampleValue.x; r18 = sampleValue.y; r19 = sampleValue.z;)",
+R"(#ifndef EYE_NO_ZT
+    sampleValue = at(5,rasterUV); r17 = sampleValue.x; r18 = sampleValue.y; r19 = sampleValue.z;
+#endif)");
+        edit(R"(    sampleValue = at(4,a2.xy); r5 = sampleValue.x; r6 = sampleValue.y; r7 = sampleValue.z; r8 = sampleValue.w;)",
+R"(    sampleValue = at(4,a2.xy); r5 = sampleValue.x; r6 = sampleValue.y; r7 = sampleValue.z; r8 = sampleValue.w;
+#ifdef EYE_NO_ZT
+    sampleValue = at(5,rasterUV); r17 = sampleValue.x; r18 = sampleValue.y; r19 = sampleValue.z;
+#endif)");
+        edit(R"(    r11 = mul(F(P70,0xac),r11);
+    r11 = max(1.0,r11);
+    r33 = mul(r33,r11);
+    r32 = mul(r32,r11);
+    r11 = mul(F(P90,0x6c),r12);)",
+R"(#ifdef EYE_NO_ZT
+    r11 = F(P90,0x6c);
+#else
+    r11 = mul(F(P70,0xac),r11);
+    r11 = max(1.0,r11);
+    r33 = mul(r33,r11);
+    r32 = mul(r32,r11);
+    r11 = mul(F(P90,0x6c),r12);
+#endif)");
+        edit(R"(    r33 = mul(F(P90,0x60),r29);)",
+R"(#ifdef EYE_NO_ZT
+    r33 = mul(mul(F(P70,0xac),F(P90,0x60)),r29);
+#else
+    r33 = mul(F(P90,0x60),r29);
+#endif)");
+        edit(R"(    r32 = mul(F(P90,0x64),r32);)",
+R"(#ifdef EYE_NO_ZT
+    r32 = mul(mul(F(P90,0x64),F(P70,0xac)),r32);
+#else
+    r32 = mul(F(P90,0x64),r32);
+#endif)");
+    }
+    return source;
+}
+
+// Apply only to the reflection pair; the existing shader compositions are untouched.
+std::string eyeRefSource(std::string source, bool vertex) {
+    source = eyeO1dSource(std::move(source), vertex);
+    const auto edit = [&](const char* from, const char* to) {
+        source.replace(source.find(from), std::strlen(from), to);
+    };
+    const auto branch = [&](const char* first, const char* last, const char* replacement) {
+        // Fragment anchors also occur in HAIR; restrict them to the active EYE arm.
+        const size_t begin = vertex ? 0 : source.find("#elif defined(EYE)");
+        const size_t at = source.find(first, begin), end = source.find(last, at);
+        source.insert(end, "\n#endif\n");
+        source.insert(at, std::string("#ifdef EYE_REF\n") + replacement + "\n#else\n");
+    };
+    if (vertex) {
+        // Only VF0[0x40].xyz is loaded: no phase/scattering calculation.
+        branch("    if (has(flags,0x20000u)) {", "    float decode =",
+R"(    if (has(flags,0x20000u)) {
+        vec3 exponent = mul(F3(VF0,0x40),clip.w);
+        transmission = exp2(mul(B(0x3fb8aa3bu),exponent));
+    }
+)");
+    } else {
+        // The material has neither a base map nor screen-light accumulation.
+        edit("    sampleValue = at(4,a2.xy); r5 = sampleValue.x; r6 = sampleValue.y; r7 = sampleValue.z; r8 = sampleValue.w;",
+R"(#ifndef EYE_REF
+    sampleValue = at(4,a2.xy); r5 = sampleValue.x; r6 = sampleValue.y; r7 = sampleValue.z; r8 = sampleValue.w;
+#endif)");
+        edit("    sampleValue = at(5,rasterUV); r17 = sampleValue.x; r18 = sampleValue.y; r19 = sampleValue.z;",
+R"(#ifndef EYE_REF
+    sampleValue = at(5,rasterUV); r17 = sampleValue.x; r18 = sampleValue.y; r19 = sampleValue.z;
+#endif)");
+        // eyeO1dSource has a second screen-light sample in its EYE_NO_ZT branch.
+        const size_t second = source.find("    sampleValue = at(5,rasterUV);", source.find("#ifdef EYE_NO_ZT\n    sampleValue = at(5"));
+        source.insert(second, "#ifndef EYE_REF\n");
+        source.insert(source.find('\n', second + std::strlen("#ifndef EYE_REF\n")), "\n#endif");
+        edit("    sampleValue = texture(environment,cubeDirection); r13 = sampleValue.x; r14 = sampleValue.y; r15 = sampleValue.z; r16 = sampleValue.w;",
+R"(#ifndef EYE_REF
+    sampleValue = texture(environment,cubeDirection); r13 = sampleValue.x; r14 = sampleValue.y; r15 = sampleValue.z; r16 = sampleValue.w;
+#endif)");
+        branch("#ifdef EYE_NO_ZT\n    r11 = F(P90,0x6c);", "    if (has(U(P0,0x0c),1u)) {",
+R"(    // d1c..fa0: implicit cube sample, constant base/specular, then tone mapping.
+    sampleValue = texture(environment,cubeDirection);
+    float invCubeAlpha = mul(B(0x3e800000u),1.0/max(B(0x3b808081u),sampleValue.a));
+    vec3 cube = mul(sampleValue.rgb,invCubeAlpha);
+    vec3 reflected = mul(mul(F(P90,0x6c),cube),cube);
+    float spec = mul(F(P90,0x4c),exp2(r33));
+    spec = mac(F(P90,0x5c),exp2(r32),spec);
+    vec3 specTint = mul(F3(P70,0xa0),F3(P60,0x10));
+    specTint = sat(mul(F3(P30,0),mul(specTint,spec)));
+    vec3 lit = vec3(mac(r48,r35,r26),mac(r47,r35,r51),mac(r44,r35,r27));
+    float specGate = sat(add(F(P90,0x68),max(lit.b,max(lit.r,lit.g))));
+    vec3 specular = mul(mul(r45,specTint),specGate);
+    vec3 reflectTint = mul(F3(P70,0x90),F3(P60,0));
+    reflected = mul(reflectTint,reflected);
+    vec3 shaded = mac(lit,reflected,specular);
+    vec4 tint = F4(P60,0x110);
+    shaded = mac(tint.rgb,tint.a,shaded);
+    shaded = mac(-tint.a,mac(lit,reflected,specular),shaded);
+    shaded = mul(mul(mul(F(P10,0),a0.rgb),shaded),2.0);
+    vec3 toned;
+    for (int i=0;i<3;++i) {
+        float x=shaded[i];
+        float numerator=mac(B(0x3e19999au),x,B(0x3d4ccccdu));
+        numerator=mac(numerator,x,B(0x3b83126fu));
+        float denominator=mac(B(0x3e19999au),x,0.5);
+        denominator=mac(x,denominator,B(0x3d75c290u));
+        float mapped=mul(1.0/denominator,numerator);
+        toned[i]=sqrt(sat(mac(B(0x3fb0852eu),mapped,B(0xbdbc49cau))));
+    }
+)");
+        branch("    vec3 color=toned;\n    if (has(flags,4u))", "    uvec4 so=cb.c[455];",
+R"(    // 1098: constant coverage is tested after the cube sample.
+    if (1.0 < F(P70,0x80)) demote;
+    vec3 color=toned;
+    float alpha=mul(F(P70,0x9c),F(P50,0x1c));
+    alpha=mul(F(P60,0x0c),alpha);
+    if (!has(flags,8u)) {
+        color=mul(F3(P10,0x30),color); alpha=mul(F(P10,0x3c),alpha);
+    }
+    float alpha1=mul(alpha,luminance(color));
+    if (has(flags,0x800000u)) {
+        alpha=mul(F(View,0x23c),alpha);
+        alpha1=mul(F(View,0x23c),alpha1);
+    }
+    float alpha0=alpha;
+)");
+    }
+    return source;
+}
+
 bool named(const std::string& name, const char* wanted) {
     return name == wanted || (!std::strstr(wanted, " +") &&
                               name.rfind(std::string(wanted) + " +", 0) == 0);
@@ -3380,7 +3746,8 @@ public:
             return decline(role, "not yet matched (drawn into compare copies only)");
         const bool alternate = d.vsName && var.alternateVs && named(*d.vsName, var.alternateVs);
         const auto vsLoads = alternate ? var.alternateVsLoads : var.vsLoads;
-        if (!d.vsName || (!named(*d.vsName, var.vs) && !alternate))
+        if (!d.vsName || ((role == kEyeO1dRole || role == kEyeRefRole) ? *d.vsName != var.vs
+                                              : (!named(*d.vsName, var.vs) && !alternate)))
             return decline(role, "another vertex shader");
         if (d.upscaler) return decline(role, "an upscaler is on");
         if (d.pixelPositions) return decline(role, "positions in pixels");
@@ -3435,7 +3802,8 @@ public:
         // The first six fetch slots keep their established bindings; SKIN_TT adds two.
         // VSV[0x20] is deliberately found separately by its first use PC.
         const bool skinTt = role == kSkinTtRole;
-        const int inputCount = skinTt ? 8 : 6;
+        const bool eyeO1d = role == kEyeO1dRole || role == kEyeRefRole;
+        const int inputCount = skinTt ? 8 : eyeO1d ? 5 : 6;
         const VertexBuffer* slot[8] = {};
         const VertexBuffer* palette = nullptr;
         for (const VertexBuffer& v : d.vertex) {
@@ -3448,7 +3816,7 @@ public:
             }
         }
         const uint32_t used[] = {3, 4, 4, role == 1 || skinTt ? 4u : 3u,
-                                 4, skinTt ? 4u : 2u, 4, 2};
+                                 eyeO1d ? 2u : 4u, skinTt ? 4u : 2u, 4, 2};
         for (int i = 0; i < inputCount; ++i) {
             const VertexBuffer* v = slot[i];
             if (!v) return decline(role, "a vertex input missing");
@@ -3518,8 +3886,10 @@ public:
             std::fprintf(stderr, "[native] character: drawing %s natively\n", var.ps);
 
         std::array<VkDescriptorBufferInfo, 10> buffers{};
-        for (int i = 0; i < 6; ++i)
-            buffers[i] = {slot[i]->data.buffer, slot[i]->data.offset, slot[i]->data.range};
+        for (int i = 0; i < 6; ++i) {
+            const auto* v = slot[i < inputCount ? i : 0];
+            buffers[i] = {v->data.buffer, v->data.offset, v->data.range};
+        }
         buffers[6] = {palette->data.buffer, palette->data.offset, palette->data.range};
         buffers[7] = {constants.buffer, constants.offset, constants.range};
         if (skinTt)
@@ -3673,6 +4043,7 @@ private:
             result += b;
         }
         for (int i = 0; i < 7; ++i) {
+            if (i < 6 && !slots[i]) continue;
             const VertexBuffer& v = i == 6 ? palette : *slots[i];
             std::snprintf(b, sizeof b,
                           "\n    %s %d: pc 0x%x dfmt %u nfmt %u stride %u sel 0x%x "
@@ -3762,13 +4133,17 @@ private:
             ? header + "#define main characterMain\n" + kVs + kO1dztVsSuffix
             : header + defines + kVs;
         if (role == kSkinTtRole) vsSource = skinTtSource(std::move(vsSource), true);
+        if (role == kEyeO1dRole) vsSource = eyeO1dSource(std::move(vsSource), true);
+        if (role == kEyeRefRole) vsSource = eyeRefSource(std::move(vsSource), true);
         const VkShaderModule vs = gpu.shader(vsSource, Gpu::Stage::Vertex);
         const std::string fsHeader =
             "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" +
             header.substr(header.find('\n') + 1);
         std::string fsSource = fsHeader + defines + (role == kO1dztRole ? kO1dztFs : kFs);
         if (role == kSkinTtRole) fsSource = skinTtSource(std::move(fsSource), false);
-        if (contractTrial(role)) fsSource = contracted(std::move(fsSource));
+        if (role == kEyeO1dRole) fsSource = eyeO1dSource(std::move(fsSource), false);
+        if (role == kEyeRefRole) fsSource = eyeRefSource(std::move(fsSource), false);
+        if (role == kEyeO1dRole || role == kEyeRefRole || contractTrial(role)) fsSource = contracted(std::move(fsSource));
         if (defines.find("#define HAIR_HT_CMASK\n") != std::string::npos) {
             // Inject only for this variant: existing composed GLSL stays byte-identical.
             // Apply the HAIR_CMASK tint after P90 * base.g^2, before the control term.

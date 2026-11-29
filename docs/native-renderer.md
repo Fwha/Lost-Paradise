@@ -557,3 +557,11 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - Particle role 2, `ps_ptc_rbf` with `vs_ptc_bill_mn_xx_x_x_k_x +5` / `_k_n +6` (a distortion
   effect): compare copies only. It shows up in few effects and was never compared in play.
   `LPN_PARTICLE_RBF=0` turns it off.
+
+### Long tail: sky, r_b1dut, two eye shaders
+
+- Material roles 33 `r_o1x +1` and 34 `r_o1x_a(vr)2d[sky]` (the sky; small shaders with their
+  own VS entries and GLSL) and 35 `r_b1dut`: 0 px.
+- Character roles 14 `s_o1d[eye][aref]` (0 px) and 15 `s_a1[ref][eye]` (an alpha-blended eye
+  with a cube reflection; within 1/255). Role 15's source edits first landed in the HAIR arm,
+  whose text has the same anchors, leaving its target-1 alpha wrong by up to 184/255.
