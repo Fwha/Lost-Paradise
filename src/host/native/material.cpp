@@ -1999,9 +1999,9 @@ const Variant kVariants[] = {
     {"r_o1du.fxo +1", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define SPECULAR_GREEN\n#define P1DU_MATERIAL\n", kPsLoadsO1du, count(kPsLoadsO1du), {0, 0xa0, 0, 0x64c, 0x690, 0x6e0, 0, 0xacc, 0xad4, 0}, 5, 0, false}, // compare: within 1/255
     {"r_p1d[ag].fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define DIFFUSE_MATERIAL\n#define MATERIAL_ALPHA_TEST\n#define P1D_AG_MATERIAL\n", kPsLoadsP1dAg, count(kPsLoadsP1dAg), {0, 0xd4, 0, 0x60c, 0x58c, 0, 0, 0x980, 0x988, 0}, 5, 0, false}, // compare: within 1/255
     {"r_p1d.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define BARE_MATERIAL\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1d, count(kPsLoadsP1d), {0, 0xa0, 0, 0x664, 0x6b0, 0, 0, 0xab0, 0xab8, 0}, 5, 0, false}, // compare: within 1/255
-    {"r_o1x.fxo +1", "", kPsLoadsO1x, count(kPsLoadsO1x), {0, 0, 0, 0, 0x40}, 11, 0, true}, // role 33: compare copies only
-    {"r_o1x_a(vr)2d[sky].fxo", "", kPsLoadsO1xA2dSky, count(kPsLoadsO1xA2dSky), {0, 0, 0x68, 0, 0x4c}, 12, 0, true}, // role 34: compare copies only
-    {"r_b1dut.fxo", "#define SIMPLE_MATERIAL\n#define SPECULAR_GREEN\n#define MODULATED_ALPHA_TEST\n#define RASTER_DEPTH_MASK\n#define BLEND_ALPHA_BOTH\n#define P1DU_MATERIAL\n", kPsLoadsB1dut, count(kPsLoadsB1dut), {0x4c, 0x17c, 0, 0x784, 0x7e8, 0x7fc, 0, 0, 0xbb0, 0}, 1, 0, true}, // role 35: compare copies only
+    {"r_o1x.fxo +1", "", kPsLoadsO1x, count(kPsLoadsO1x), {0, 0, 0, 0, 0x40}, 11, 0, false}, // role 33: compare 0 px
+    {"r_o1x_a(vr)2d[sky].fxo", "", kPsLoadsO1xA2dSky, count(kPsLoadsO1xA2dSky), {0, 0, 0x68, 0, 0x4c}, 12, 0, false}, // role 34: compare 0 px
+    {"r_b1dut.fxo", "#define SIMPLE_MATERIAL\n#define SPECULAR_GREEN\n#define MODULATED_ALPHA_TEST\n#define RASTER_DEPTH_MASK\n#define BLEND_ALPHA_BOTH\n#define P1DU_MATERIAL\n", kPsLoadsB1dut, count(kPsLoadsB1dut), {0x4c, 0x17c, 0, 0x784, 0x7e8, 0x7fc, 0, 0, 0xbb0, 0}, 1, 0, false}, // role 35: compare 0 px
 };
 
 constexpr int kVariantCount = 35;
