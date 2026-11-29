@@ -1291,6 +1291,57 @@ constexpr Load kPsLoadsO1d[] = {
     {false, 0xe28, 4, cBlend, 0},
     {false, 0xe9c, 1, cPsFlags, 3},
 };
+// r_p1d.fxo (PS 0x53c5ef500): r_o1d lighting, raw-alpha test after fog.
+constexpr Load kPsLoadsP1d[] = {
+    {false, 0x020, 1, cPsFlags, 0},
+    {false, 0x044, 2, cPsFlags, 1},
+    {false, 0x0b8, 4, cShadowMap, 0},
+    {false, 0x0ec, 4, cShadowMap, 0},
+    {false, 0x124, 4, cTintBase, 0},
+    {false, 0x17c, 4, cTint, 0},
+    {false, 0x1e8, 4, cPointPos, 0},
+    {false, 0x250, 4, cPointColor, 0},
+    {false, 0x2a0, 4, cPointPos + 1, 0},
+    {false, 0x308, 4, cPointColor + 1, 0},
+    {false, 0x358, 4, cPointPos + 2, 0},
+    {false, 0x3c0, 4, cPointColor + 2, 0},
+    {false, 0x410, 4, cPointPos + 3, 0},
+    {false, 0x478, 4, cPointColor + 3, 0},
+    {false, 0x4f0, 4, cPsCamera, 0},
+    {false, 0x4f4, 8, cDir, 0},
+    {false, 0x4f8, 8, cMaterial, 0},
+    {false, 0x4fc, 4, cExposure, 0},
+    {false, 0x500, 4, cAmbientTint, 0},
+    {false, 0x504, 1, cMisc, 1},
+    {false, 0x508, 4, cAmbient, 0},
+    {false, 0x534, 8, cMul, 0},
+    {false, 0x614, 8, cLight, 0},
+    {false, 0x694, 1, cMisc, 0},
+    {false, 0x984, 8, cDistFog, 0},
+    {false, 0x9dc, 1, cUvBlock, 0},
+    {false, 0xa00, 1, cMisc, 3},
+    {false, 0xa14, 1, cMisc, 2},
+    {false, 0xa18, 1, cMisc2, 2},
+    {false, 0xa1c, 1, cPsFlags, 0},
+    {false, 0xa20, 4, cOutScale, 0},
+    {false, 0xa8c, 2, cPsFlags, 1},
+    {false, 0xa90, 1, cMask0, 0},
+    {false, 0xa94, 4, cMask1, 0},
+    {false, 0xa98, 1, cMask0, 1},
+    {false, 0xa9c, 1, cMask0, 2},
+    {false, 0xaa0, 1, cMisc2, 3},
+    {false, 0xbe4, 2, cMask2, 0},
+    {false, 0xc40, 2, cMask2, 2},
+    {false, 0xc44, 1, cMask0, 3},
+    {false, 0xd14, 4, cMask3, 0},
+    {false, 0xd18, 2, cMask4, 0},
+    {false, 0xd1c, 1, cMask4, 2},
+    {false, 0xdd8, 2, cMask5, 0},
+    {false, 0xddc, 1, cMask4, 3},
+    {false, 0xe28, 1, cPsFlags, 0},
+    {false, 0xe44, 4, cBlend, 0},
+    {false, 0xeb8, 1, cPsFlags, 3},
+};
 // r_p1du.fxo (PS 0x53c5f9d00): retain the loads repeated in separate branches.
 constexpr Load kPsLoadsP1du[] = {
     {false, 0x20, 1, cPsFlags, 0},
@@ -1843,9 +1894,10 @@ const Variant kVariants[] = {
     {"r_b1ds.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define P1DU_MATERIAL\n#define B1DS_MATERIAL\n#define MODULATED_ALPHA_TEST\n#define RASTER_DEPTH_MASK\n#define BLEND_ALPHA_BOTH\n", kPsLoadsB1ds, count(kPsLoadsB1ds), {0, 0xa0, 0, 0x648, 0x68c, 0x75c, 0, 0, 0xae4, 0}, 5, 0, true},
     {"r_o1du.fxo +1", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define SPECULAR_GREEN\n#define P1DU_MATERIAL\n", kPsLoadsO1du, count(kPsLoadsO1du), {0, 0xa0, 0, 0x64c, 0x690, 0x6e0, 0, 0xacc, 0xad4, 0}, 5, 0, true},
     {"r_p1d[ag].fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define DIFFUSE_MATERIAL\n#define MATERIAL_ALPHA_TEST\n#define P1D_AG_MATERIAL\n", kPsLoadsP1dAg, count(kPsLoadsP1dAg), {0, 0xd4, 0, 0x60c, 0x58c, 0, 0, 0x980, 0x988, 0}, 5, 0, true},
+    {"r_p1d.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define BARE_MATERIAL\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1d, count(kPsLoadsP1d), {0, 0xa0, 0, 0x664, 0x6b0, 0, 0, 0xab0, 0xab8, 0}, 5, 0, true},
 };
 
-constexpr int kVariantCount = 31;
+constexpr int kVariantCount = 32;
 constexpr VertexShaderInfo kVertexShaders[11] = {
     {"r_b1dst_a(vr)2d.fxo", "", kVsLoads, count(kVsLoads), {3, 4, 4, 4, 2, 2, 4}, 7},
     {"r_b1dst.fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsSimple, count(kVsLoadsSimple), {3, 3, 4, 4, 2, 4, 0}, 6},
@@ -2660,6 +2712,26 @@ void main() {
     o1 = swz(half4(vec4(mask, 0.0, 0.0, alpha1)), so.y);
 }
 )";
+
+// Keep the shared source byte-identical for every existing variant.
+std::string p1dFragmentSource() {
+    std::string source = kFs;
+    auto replace = [&](const char* from, const char* to) {
+        source.replace(source.find(from), std::strlen(from), to);
+    };
+    // P1DU's ordered lighting, with r_o1d's untextured specular term.
+    // 0x740/0x810/0x8e8: diffuse is added to the specular accumulator.
+    replace("float lin = mac(spec, specMat, mul(b2, diffuse));",
+            "float lin = mac(diffuse, b2, spec);");
+    // 0xa30..0xa38: material gain, global gain, then raw base alpha.
+    replace("float alpha = mul(mul(cf(44).z, mul(misc.w, misc.z)), base.a);",
+            "float alpha = mul(mul(mul(misc.w, misc.z), cf(44).z), base.a);");
+    // 0xc68/0xc80: the same ordered depth response as P1D_AG. Samples stay
+    // implicit-LOD, after the raw-alpha discard (0x9e4), inside its survivor.
+    replace("#ifdef P1D_AG_MATERIAL",
+            "#if defined(P1D_AG_MATERIAL) || defined(BARE_MATERIAL)");
+    return source;
+}
 
 // r_o1d2u[ref], ps 0x53c570c00. The register names and forward block labels
 // retain the translated GLSL's operation boundaries and contraction opportunities.
@@ -4715,7 +4787,7 @@ private:
         const VkShaderModule vsm = gpu.shader(header + vsDefs + (var.vs == 10 ? plantAgVertexSource() : var.vs == 9 ? a1xVertexSource() : var.vs == 8 ? stageVertexSource() : var.vs == 7 ? plantVertexSource() : var.vs == 6 ? d2uRefVertexSource() : std::string(kVs)), Gpu::Stage::Vertex);
         // The fragment stage's extension, ahead of everything else.
         const std::string fsHeader = "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" + header.substr(header.find('\n') + 1);
-        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
+        const VkShaderModule fsm = gpu.shader(fsHeader + var.defines + (var.vs == 10 ? plantAgFragmentSource() : var.vs == 9 ? a1xFragmentSource() : var.vs == 8 ? stageFragmentSource() : var.vs == 7 ? plantFragmentSource() : var.vs == 6 ? d2uRefFragmentSource() : var.loads == kPsLoadsP1d ? p1dFragmentSource() : std::string(kFs)), Gpu::Stage::Fragment);
         if (!vsm || !fsm) return out = VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo st[2]{};
         st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vsm, "main", nullptr};
