@@ -4021,6 +4021,16 @@ public:
         if (role < 1 || role > kVariantCount) return false;
         const Variant& var = kVariants[role - 1];
         if (var.unmatched && !d.compareCopy) return decline(role, "not yet matched (drawn into compare copies only)");
+        if (var.loads == kPsLoadsB2dutRef) {
+            // PS 0x10 loads image 0's T# (sample 0x74, the detail normal).
+            // It can be a cube: the translated shader uses cubeDir(s, t, face),
+            // whereas this pass binds the detail normal through sampler2D tex[9].
+            uint32_t image[8];
+            if (!d.load || !d.load(0x10, image, 8))
+                return decline(role, "no detail normal image descriptor");
+            if ((image[3] >> 28) != 9u)
+                return decline(role, "detail normal image is not 2D");
+        }
         const VertexShaderInfo& vsi = kVertexShaders[var.vs];
         const char* vsWanted = vsi.name;
         if (!d.vsName || (*d.vsName != vsWanted && d.vsName->rfind(std::string(vsWanted) + " +", 0) != 0))
