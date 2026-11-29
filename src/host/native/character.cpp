@@ -412,6 +412,54 @@ constexpr Load kPsHairPHt[] = {
     P(0x10f4, 4, cP10, 0x030),
     P(0x1140, 4, cView, 0x230),
 };
+constexpr Load kPsHairPHtCmask[] = {
+    P(0x01c, 1, cP60, 0x0dc),
+    P(0x074, 4, cP60, 0x050),
+    P(0x078, 4, cP60, 0x0d0),
+    P(0x0bc, 4, cP60, 0x090),
+    P(0x184, 1, cFlags, 0x000),
+    P(0x1ac, 2, cView, 0x218),
+    P(0x2c4, 4, cP10, 0x0f0),
+    P(0x348, 4, cP30, 0x0a0),
+    P(0x34c, 4, cP30, 0x020),
+    P(0x420, 4, cP30, 0x0b0),
+    P(0x424, 4, cP30, 0x030),
+    P(0x504, 4, cP30, 0x0c0),
+    P(0x508, 4, cP30, 0x040),
+    P(0x5e4, 4, cP30, 0x0d0),
+    P(0x5e8, 4, cP30, 0x050),
+    P(0x6c4, 8, cP30, 0x080),
+    P(0x6e8, 8, cP30, 0x000),
+    P(0x7e4, 4, cP30, 0x120),
+    P(0x80c, 2, cP70, 0x068),
+    P(0x810, 8, cP70, 0x090),
+    P(0x83c, 4, cP10, 0x000),
+    P(0x840, 1, cP70, 0x088),
+    P(0x844, 4, cP30, 0x060),
+    P(0x8d8, 4, cP30, 0x0e0),
+    P(0x908, 1, cView, 0x22c),
+    P(0x958, 2, cP0, 0x040),
+    P(0x9cc, 16, cP20, 0x530),
+    P(0xa40, 1, cP0, 0x048),
+    P(0xa44, 8, cP30, 0x100),
+    P(0xaa8, 4, cP60, 0x110),
+    P(0xaac, 8, cP60, 0x000),
+    P(0xac4, 16, cP20, 0x4f0),
+    P(0xb38, 1, cP0, 0x00c),
+    P(0xbd8, 4, cP20, 0x5b0),
+    P(0xc1c, 16, cP20, 0x570),
+    P(0xc24, 4, cP90, 0x030),
+    P(0xc50, 1, cP90, 0x134),
+    P(0xf48, 16, cP0, 0x000),
+    P(0x107c, 4, cView, 0x220),
+    P(0x1080, 8, cP10, 0x010),
+    P(0x10dc, 1, cP70, 0x080),
+    P(0x10fc, 1, cP70, 0x09c),
+    P(0x1114, 1, cP50, 0x01c),
+    P(0x1118, 1, cP60, 0x00c),
+    P(0x111c, 4, cP10, 0x030),
+    P(0x116c, 4, cView, 0x230),
+};
 constexpr Load kPsHair[] = {
     P(0x01c, 1, cP60, 0x0dc),
     P(0x074, 4, cP60, 0x0d0),
@@ -791,6 +839,7 @@ struct Variant {
     bool unmatched = false;
     const char* alternateVs = nullptr;
     std::span<const Load> alternateVsLoads{};
+    bool exactPs = false;
 };
 const Variant kVariants[] = {
     {"sm_o1dzt[skin].fxo", "s_b1dzt[skin].fxo", "#define SKIN\n",
@@ -838,6 +887,12 @@ const Variant kVariants[] = {
      kVsHair, kPsHair,
      {0x128, 0xa74, 0x254, 0xa20, 0xbbc, 0xc04,
       0x864, 0x874, 0x8ec, 0x8fc, 0, 0, 0, 0, 0}, 0, true},
+    // PS 0x53c73af00 / VS 0x53c616500: exact PS name; compare copies only.
+    {"sm_p1ht[ha][of][dedit][cm].fxo", "s_b1dt[hair].fxo +73", "#define HAIR\n#define HAIR_HT\n#define HAIR_P\n#define HAIR_P_HT\n#define HAIR_HT_CMASK\n",
+     kVsHair, kPsHairPHtCmask,
+     {0x128, 0, 0x2ac, 0x804, 0x118, 0xa20,
+      0x978, 0x988, 0x9a0, 0x9b0, 0, 0, 0, 0, 0},
+     0, true, nullptr, {}, true},
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
@@ -3138,7 +3193,8 @@ public:
     const char* name() const override { return "character"; }
     int claims(const std::string& psName) const override {
         for (int i = 0; i < kVariantCount; ++i)
-            if (named(psName, kVariants[i].ps)) return i + 1;
+            if (kVariants[i].exactPs ? psName == kVariants[i].ps
+                                     : named(psName, kVariants[i].ps)) return i + 1;
         return 0;
     }
 
@@ -3514,7 +3570,16 @@ private:
         const std::string fsHeader =
             "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" +
             header.substr(header.find('\n') + 1);
-        const VkShaderModule fs = gpu.shader(fsHeader + defines + (role == kO1dztRole ? kO1dztFs : kFs), Gpu::Stage::Fragment);
+        std::string fsSource = fsHeader + defines + (role == kO1dztRole ? kO1dztFs : kFs);
+        if (defines.find("#define HAIR_HT_CMASK\n") != std::string::npos) {
+            // Inject only for this variant: existing composed GLSL stays byte-identical.
+            // Apply the HAIR_CMASK tint after P90 * base.g^2, before the control term.
+            fsSource.insert(fsSource.find("    baseSquared=mac(control.g,"),
+                "#ifdef HAIR_HT_CMASK\n"
+                "    baseSquared=mul(F3(P30,0x110),baseSquared);\n"
+                "#endif\n");
+        }
+        const VkShaderModule fs = gpu.shader(fsSource, Gpu::Stage::Fragment);
         if (!vs || !fs) return out = VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
