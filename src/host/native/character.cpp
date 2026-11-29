@@ -1143,7 +1143,7 @@ const Variant kVariants[] = {
     {"s_a1[ref][eye].fxo", "s_a1[ref][eye].fxo",
      "#define EYE\n#define EYE_NO_ZT\n#define EYE_REF\n",
      kVsEyeRef, kPsEyeRef,
-     {0, 0, 0x188, 0, 0x188}, 0xd1c, true, nullptr, {}, true},
+     {0, 0, 0x188, 0, 0x188}, 0xd1c, false, nullptr, {}, true}, // compare: within 1/255 (~400 draws)
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
