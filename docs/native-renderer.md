@@ -507,3 +507,13 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - Material roles 26-27 (Codex's ports, `~/lost-paradise-re/dis/longtail6/`).
 - Compare: r_a1x at most 2/255 over ~7,300 draws (mostly 1/255); the plant variant within 1/255 over ~170 draws.
 - Both are drawn by default, and a normal run was clean.
+
+### The hair prepass, matched
+
+- The skinned hair role (prepass role 4) now matches: within 1/255 over ~12,500 draws. It is drawn by default with
+  the skin role (LPN_PREPASS_SKIN=0 turns both off), and a normal run was clean.
+- The cause: the port computed the normal map's derivatives itself (textureGrad), unconditionally, and before the
+  alpha discard. The translated program samples with implicit LOD, inside the alpha-test survivors' branch, and
+  discards afterwards. That changed the chosen mip on hair edges.
+- Ruled out first: SPI_PS_INPUT_CNTL routing. It is now exposed to native passes as Draw::psInputCntl, and every
+  hair draw seen uses the identity; the hair role declines any other routing.
