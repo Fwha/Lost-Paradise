@@ -35,7 +35,9 @@ namespace host::native {
 namespace {
 
 enum Role { kOpaque = 1, kAlphaTest = 2, kSkinOpaque = 3, kSkinHair = 4,
-            kShadowReceiver = 5, kShadowReceiverPt = 6, kSkinDepth = 7, kTreePt = 8, kRoleCount };
+            kShadowReceiver = 5, kShadowReceiverPt = 6, kSkinDepth = 7, kTreePt = 8, kCsdwSkinGorePt = 9, kRoleCount };
+
+static_assert(kCsdwSkinGorePt < 48);
 
 bool skinRole(int role) { return role == kSkinOpaque || role == kSkinHair; }
 bool alphaRole(int role) { return role == kAlphaTest || role == kSkinHair; }
@@ -49,6 +51,7 @@ const char* roleName(int role) {
     case kShadowReceiverPt: return "ps_sdw_cas3_char1_pt.pso";
     case kSkinDepth: return "ps_depth_pt.pso";
     case kTreePt: return "ps_normal_tree_pt.pso";
+    case kCsdwSkinGorePt: return "csdw_cas3_c2_skin[gore][pt].fxo +1";
     default: return "unknown";
     }
 }
@@ -697,6 +700,198 @@ void main() {
 }
 )";
 
+// CSDW c2 gore/pt: dedicated sources; do not change the verified receivers.
+constexpr const char* kCsdwMain = R"(
+layout(location=6) out vec4 a6;
+void main() {
+    vec3 x=fetch(0u).xyz;
+    vec4 fw=fetch(1u);
+    uvec4 indices=fetchBits(2u);
+    vec2 uv=fetch(3u).xy;
+    float sum=add(fw.y,fw.z);
+    sum=add(sum,fw.w);
+    vec4 weights=vec4(sub(1.0,sum),fw.yzw);
+    vec4 bone[12];
+    for (int k=0;k<4;++k)
+        for (int r=0;r<3;++r) bone[3*k+r]=boneRow(indices[k],uint(r));
+    vec3 w;
+    for (int r=0;r<3;++r) {
+        vec3 M;
+        for (int c=0;c<3;++c) {
+            float a=mul(bone[r][c],weights.x);
+            a=mac(weights.y,bone[3+r][c],a);
+            if (r==0 && c==2) a=mac(bone[6+r][c],weights.z,a);
+            else a=mac(weights.z,bone[6+r][c],a);
+            M[c]=mac(weights.w,bone[9+r][c],a);
+        }
+        precise float anchor=floor(bone[r].w);
+        // This VS adds the object offset AFTER skinning and gore deformation.
+        float s=mac(sub(bone[r].w,anchor),weights.x,anchor);
+        if (r==2) s=mac(sub(bone[3+r].w,anchor),weights.y,s);
+        else s=mac(weights.y,sub(bone[3+r].w,anchor),s);
+        s=mac(weights.z,sub(bone[6+r].w,anchor),s);
+        s=mac(weights.w,sub(bone[9+r].w,anchor),s);
+        s=mac(M.x,x.x,s);
+        s=mac(M.y,x.y,s);
+        w[r]=mac(M.z,x.z,s);
+    }
+    if (int(cb.c[28].x)>0) {
+        vec3 delta=vec3(0.0);
+        vec4 normal=uintBitsToFloat(cb.c[29]);
+        vec4 origin=uintBitsToFloat(cb.c[30]);
+        vec4 shift=uintBitsToFloat(cb.c[31]);
+        // The translation reuses these scalar-load values on every iteration.
+        for (int i=0;i<int(cb.c[28].x);++i) {
+            float side=mul(normal.x,w.x);
+            side=mac(-normal.x,origin.x,side);
+            side=mac(normal.y,w.y,side);
+            side=mac(-normal.y,origin.y,side);
+            side=mac(normal.z,w.z,side);
+            side=mac(-normal.z,origin.z,side);
+            float select_=0.0<=side?1.0:0.0;
+            for (int r=0;r<3;++r)
+                delta[r]=mac(select_,mul(shift[r],shift.w),delta[r]);
+        }
+        for (int r=0;r<3;++r) w[r]=add(delta[r],w[r]);
+    }
+    for (int r=0;r<3;++r) w[r]=add(p.off[r],w[r]);
+    vec3 q=w;
+    if (p.cam.w!=0.0)
+        for (int r=0;r<3;++r) q[r]=sub(w[r],p.cam[r]);
+    vec3 shifted=w;
+    if (p.uv.w!=0u)
+        for (int r=0;r<3;++r) shifted[r]=add(uintBitsToFloat(cb.c[27][r]),w[r]);
+    vec3 e=vec3(dot3(p.rot[0],q),dot3(p.rot[1],q),dot3(p.rot[2],q));
+    vec4 clip;
+    for (int r=0;r<4;++r) {
+        float base=p.proj[r].w;
+        if (r==2) base=add(p.world[0].x,base);
+        clip[r]=mac(p.proj[r].z,e.z,mac(p.proj[r].y,e.y,mac(p.proj[r].x,e.x,base)));
+    }
+    gl_Position=clip;
+    if (p.nrm.w!=0u) gl_Position.z=(gl_Position.z+gl_Position.w)*0.5;
+    vec3 shadowPosition=p.uv.w!=0u?q:shifted;
+    vec4 cascade[5];
+    for (int k=0;k<5;++k)
+        for (int r=0;r<4;++r) {
+            vec4 m=uintBitsToFloat(cb.c[7+4*k+r]);
+            cascade[k][r]=mac(m.z,shadowPosition.z,mac(m.y,shadowPosition.y,mac(m.x,shadowPosition.x,m.w)));
+        }
+    a0=cascade[0]; a1=cascade[1]; a2=cascade[2];
+    a3=cascade[3]; a4=cascade[4];
+    a5=vec4(mac(uintBitsToFloat(0x3c800000u),-clip.w,1.0),-e.z,uv);
+    a6=vec4(shifted,0.0);
+}
+)";
+constexpr const char* kCsdwFs = R"(
+layout(set=0,binding=7,std430) readonly buffer Constants { uvec4 c[]; } cb;
+layout(location=0) in vec4 a0;
+layout(location=1) in vec4 a1;
+layout(location=2) in vec4 a2;
+layout(location=3) in vec4 a3;
+layout(location=4) in vec4 a4;
+layout(location=5) in vec4 a5;
+layout(location=6) in vec4 a6;
+layout(set=0,binding=8) uniform sampler2DShadow shadow0;
+layout(set=0,binding=9) uniform sampler2DShadow shadow1;
+layout(set=0,binding=10) uniform sampler2DShadow shadow2;
+layout(set=0,binding=11) uniform sampler2DShadow shadow3;
+layout(set=0,binding=12) uniform sampler2DShadow shadow4;
+layout(set=0,binding=13) uniform sampler2D mask0;
+layout(set=0,binding=14) uniform sampler2D mask1;
+layout(location=0) out vec4 color;
+float F(uint x) { return uintBitsToFloat(x); }
+uint U(float x) { return floatBitsToUint(x); }
+uint sat(float x,bool c) { return U(c?clamp(x,0.0,1.0):x); }
+bool inside(vec2 q) {
+    uint y=sat(max(F(0u),q.y),true);
+    uint x=sat(max(F(0u),q.x),true);
+    return q.y==F(y) && q.x==F(x);
+}
+// Separate functions keep implicit samples at their translated branches.
+// Character PCF visits (-,+), (+,-), (+,+), (-,-), and sums t1+t0 first.
+#define PCF(name,tex,character) \
+uint name(vec3 q,uint radius) { \
+    uint z=sat(min(1.0,q.z),false); \
+    uint yp=sat(F(radius)+q.y,false); \
+    uint xp=sat(F(radius)+q.x,false); \
+    uint xm=sat(q.x-F(radius),false); \
+    uint ym=sat(q.y-F(radius),false); \
+    uint t0=U(texture(tex,vec3(character?F(xm):F(xp),F(yp),F(z)))); \
+    uint t1=U(texture(tex,vec3(character?F(xp):F(xm),character?F(ym):F(yp),F(z)))); \
+    uint t2=U(texture(tex,vec3(F(xp),character?F(yp):F(ym),F(z)))); \
+    uint t3=U(texture(tex,vec3(F(xm),F(ym),F(z)))); \
+    uint sum=sat(character?F(t1)+F(t0):F(t0)+F(t1),false); \
+    sum=sat(F(sum)+F(t2),false); \
+    uint last=sat(F(0x3e800000u)*F(t3),false); \
+    return sat(F(sum)*F(0x3e800000u)+F(last),false); \
+}
+PCF(nearPcf,shadow0,false)
+PCF(middlePcf,shadow1,false)
+PCF(farPcf,shadow2,false)
+PCF(character0Pcf,shadow3,true)
+PCF(character1Pcf,shadow4,true)
+void main() {
+    if ((cb.c[32].x&2u)!=0u) {
+        vec3 point=a6.xyz;
+        vec4 normal=uintBitsToFloat(cb.c[33]);
+        vec4 origin=uintBitsToFloat(cb.c[34]);
+        vec4 shift=uintBitsToFloat(cb.c[35]);
+        for (int i=0;float(i)<F(cb.c[32].y);++i) {
+            uint side=sat(normal.x*point.x,false);
+            side=sat((-normal.x)*origin.x+F(side),false);
+            side=sat(normal.y*point.y+F(side),false);
+            side=sat((-normal.y)*origin.y+F(side),false);
+            side=sat(normal.z*point.z+F(side),false);
+            side=sat((-normal.z)*origin.z+F(side),false);
+            if (abs(F(side))<origin.w) demote;
+            float select_=0.0<=F(side)?1.0:0.0;
+            for (int r=0;r<3;++r) {
+                uint amount=sat(shift[r]*shift.w,false);
+                point[r]=F(sat(select_*(-F(amount))+point[r],false));
+            }
+        }
+    }
+    vec4 weights=uintBitsToFloat(cb.c[36]);
+    uint nw=sat(weights.x*weights.y,false);
+    nw=sat((-weights.y)*a5.y+F(nw),true);
+    uint ns=U(1.0);
+    if (F(0u)<F(nw) && inside(a0.xy)) ns=nearPcf(a0.xyz,cb.c[37].x);
+    uint fw=sat(weights.w*a5.y,false);
+    uint remainder=sat(1.0-F(nw),false);
+    fw=sat((-weights.z)*weights.w+F(fw),true);
+    uint mw=sat(F(remainder)-F(fw),false);
+    uint ms=U(1.0);
+    if (F(remainder)>F(fw) && inside(a1.xy)) ms=middlePcf(a1.xyz,cb.c[37].y);
+    uint fs=U(1.0);
+    if (F(0u)<F(fw) && inside(a2.xy)) fs=farPcf(a2.xyz,cb.c[37].z);
+    uint c0=U(1.0),c1=U(1.0);
+    if (inside(a3.xy)) c0=character0Pcf(a3.xyz,cb.c[37].w);
+    if (inside(a4.xy)) c1=character1Pcf(a4.xyz,cb.c[37].w);
+    uint b=U(texture(mask0,a5.zw).z);
+    uint a=U(texture(mask1,a5.zw).w);
+    uint test=sat(F(a)*F(b)+(-p.off.w),false);
+    if (F(0u)>F(test)) demote;
+    uint v=sat(F(mw)+F(nw),false);
+    v=sat(F(v)+F(fw),false);
+    v=sat(F(nw)*(-F(ns))+F(v),false);
+    v=sat(F(ms)*(-F(mw))+F(v),false);
+    v=sat(F(fw)*(-F(fs))+F(v),false);
+    v=sat(1.0-F(v),false);
+    uint character=sat(F(c0)*F(c1),false);
+    uint red=sat(F(v)*F(character),false);
+    uint fade=sat(max(F(0u),a5.x),true);
+    bool flag=(cb.c[38].x&2u)!=0u;
+    uint alpha=sat(F(a)*F(b),false);
+    fade=sat(F(fade)*F(fade),false);
+    uint rg=packHalf2x16(vec2(flag?F(v):F(red),flag?F(character):1.0));
+    uint ba=packHalf2x16(vec2(F(fade),F(alpha)));
+    vec4 value=vec4(unpackHalf2x16(rg),unpackHalf2x16(ba));
+    uint s=p.pos.w;
+    color=vec4(value[s&3u],value[(s>>2)&3u],value[(s>>4)&3u],value[(s>>6)&3u]);
+}
+)";
+
 // Tree prepass (VS 0x53c3cb400, PS 0x53c41da00). Its indexed float4
 // wind load uses c[6] in bytes; the four fetch descriptors use c[0..3].
 constexpr const char* kTreeVs = R"(
@@ -805,6 +1000,7 @@ public:
         if (psName == "ps_sdw_cas3_char1_pt.pso") return kShadowReceiverPt;
         if (psName == "ps_depth_pt.pso") return kSkinDepth;
         if (psName == "ps_normal_tree_pt.pso") return kTreePt;
+        if (psName == "csdw_cas3_c2_skin[gore][pt].fxo +1") return kCsdwSkinGorePt;
         return 0;
     }
 
@@ -1110,14 +1306,20 @@ private:
     }
 
     bool drawLongtail(int role, const Draw& d, Gpu& gpu) {
+        const bool csdw=role==kCsdwSkinGorePt;
+        if (csdw) {
+            static const bool on=[] { const char* e=std::getenv("LPN_PREPASS_CSDW"); return !e || *e!='0'; }();
+            if (!on) return decline(role,"off (LPN_PREPASS_CSDW=0)");
+            if (!d.compareCopy) return decline(role,"CSDW is compare-copy only");
+        }
         const bool tree=role==kTreePt; // the tree prepass matched too (0 px over ~900 draws)
         // Matched in Fwha's compare run (shadow receivers 0 px and within 1/255, skinned depth 0 px over
         // ~15,000 draws): drawn by default; LPN_PREPASS_LONGTAIL=0 leaves them to the translated renderer.
         static const bool on = [] { const char* e = std::getenv("LPN_PREPASS_LONGTAIL"); return !e || *e != '0'; }();
         if (!on && !d.compareCopy) return decline(role, "off (LPN_PREPASS_LONGTAIL=0)");
         const bool depthOnly=role==kSkinDepth, alpha=role!=kShadowReceiver;
-        const bool skin=depthOnly || (d.vsName && *d.vsName=="vs_sdw_cas3_skin_pt.vso");
-        const char* vs=tree?"lin_depth_rigid_tree_pt.vso +1":depthOnly?"lin_depth_skin_pt.vso +1":
+        const bool skin=csdw || depthOnly || (d.vsName && *d.vsName=="vs_sdw_cas3_skin_pt.vso");
+        const char* vs=csdw?"csdw_cas0_c5_skin[pt].fxo +3":tree?"lin_depth_rigid_tree_pt.vso +1":depthOnly?"lin_depth_skin_pt.vso +1":
             skin?"vs_sdw_cas3_skin_pt.vso":alpha?"vs_sdw_cas3_normal_pt.vso":"vs_sdw_cas3_normal.vso";
         if (!d.vsName || *d.vsName!=vs || (skin && !alpha))
             return decline(role,"another vertex shader");
@@ -1184,7 +1386,7 @@ private:
         if (skin && (seen != 0xfff || !palette)) return decline(role, "a palette load missing");
         if (tree && !palette) return decline(role,"missing tree wind buffer");
         const uint32_t used[]={3,tree?1u:skin?4u:2u,tree?2u:4u,tree?4u:2u};
-        uint32_t constants[26][4]{};
+        uint32_t constants[39][4]{};
         VkDescriptorBufferInfo buffers[8]{};
         for (int i = 0; i < slots; ++i) {
             const VertexBuffer* v = slot[i];
@@ -1255,7 +1457,43 @@ private:
             return d.load && d.load(pc,out,n);
         };
         uint32_t flags=0;
-        if (tree) {
+        if (csdw) {
+            if (!get(0x340,push.off,4) || !d.vsLoad || !d.vsLoad(0x33c,&flags,1) ||
+                !get(0x3ec,push.rot,8) || !get(0x3f4,push.rot+8,4) ||
+                !get(0x3f0,push.proj,16) || !get(0x3f8,push.world,1) ||
+                !d.vsLoad(0x100,constants[28],1))
+                return decline(role,"missing CSDW vertex constants");
+            // The translated state-machine guards are unreachable at these counts.
+            if (int32_t(constants[28][0])>32) return decline(role,"too many CSDW vertex planes");
+            if (int32_t(constants[28][0])>0 &&
+                (!d.vsLoad(0x2ac,constants[29],4) || !d.vsLoad(0x2b0,constants[30],4) ||
+                 !d.vsLoad(0x2bc,constants[31],4)))
+                return decline(role,"missing CSDW vertex planes");
+            const bool subtract=!((flags&0x80000) && !(flags&0x100000));
+            if (subtract && !get(0x390,push.cam,4)) return decline(role,"missing CSDW camera");
+            push.cam[3]=subtract?1.0f:0.0f;
+            if ((flags&0x80000) && !d.vsLoad(0x3b4,constants[27],4))
+                return decline(role,"missing CSDW secondary offset");
+            constexpr uint32_t matrixPc[]={0x3d4,0x490,0x59c,0x3d8,0x3d0};
+            for (int i=0;i<5;++i)
+                if (!d.vsLoad(matrixPc[i],constants[7+4*i],16))
+                    return decline(role,"missing CSDW shadow matrix");
+            if (!load(0x14,constants[32],1) || !load(0x128,constants[36],4) ||
+                !load(0x19c,&constants[37][0],1) || !load(0x288,&constants[37][1],1) ||
+                !load(0x35c,&constants[37][2],1) || !load(0x418,&constants[37][3],1) ||
+                !load(0x5c4,constants[38],1))
+                return decline(role,"missing CSDW pixel constants");
+            if (constants[32][0]&2u) {
+                if (!load(0x40,&constants[32][1],1)) return decline(role,"missing CSDW pixel plane count");
+                float count;
+                std::memcpy(&count,&constants[32][1],4);
+                if (!(count<=32.0f)) return decline(role,"too many CSDW pixel planes");
+                if (count>0.0f &&
+                    (!load(0x80,constants[33],4) || !load(0x84,constants[34],4) ||
+                     !load(0xe0,constants[35],4)))
+                    return decline(role,"missing CSDW pixel planes");
+            }
+        } else if (tree) {
             if (!get(0x2c,push.world,8) || !get(0x30,push.world+8,4) ||
                 !get(0x34,push.proj,16))
                 return decline(role,"missing tree vertex constants");
@@ -1291,7 +1529,7 @@ private:
         }
         if (alpha) {
             uint32_t threshold;
-            if (!load(tree?0xc:depthOnly?0x44:0x424,&threshold,1)) return decline(role,"missing alpha threshold");
+            if (!load(csdw?0x59c:tree?0xc:depthOnly?0x44:0x424,&threshold,1)) return decline(role,"missing alpha threshold");
             std::memcpy(&push.off[3],&threshold,4);
         }
         if (!depthOnly) {
@@ -1301,8 +1539,8 @@ private:
         }
         push.nrm[3]=d.clipZHalf?1:0;
         push.uv[3]=(flags&0x80000)?1:0;
-        VkDescriptorImageInfo images[6]{};
-        const uint32_t textures=tree?1:depthOnly?2:alpha?6:4;
+        VkDescriptorImageInfo images[7]{};
+        const uint32_t textures=csdw?7:tree?1:depthOnly?2:alpha?6:4;
         auto texture=[&](uint32_t pc)->const Texture* {
             const Texture* result=nullptr;
             for (const Texture& t:d.textures) if (t.pc==pc) {
@@ -1311,23 +1549,28 @@ private:
             }
             return result;
         };
+        constexpr uint32_t csdwGroups[5][4]={
+            {0x1c8,0x1d0,0x1dc,0x1e8},{0x2b4,0x2bc,0x2c8,0x2d4},
+            {0x388,0x390,0x39c,0x3a8},{0x44c,0x454,0x46c,0x474},
+            {0x50c,0x514,0x52c,0x534}
+        };
         const uint32_t groups[4][4]={
             {0xc0,0xc8,0xd4,0xe0},{0x1ac,0x1b4,0x1c0,0x1cc},{0x280,0x288,0x294,0x2a0},
             {alpha?0x3a0u:0x394u,alpha?0x3a8u:0x39cu,alpha?0x3b4u:0x3a8u,alpha?0x3c0u:0x3b4u}
         };
-        if (d.textures.size()!=(tree?1u:depthOnly?2u:alpha?18u:16u))
+        if (d.textures.size()!=(csdw?22u:tree?1u:depthOnly?2u:alpha?18u:16u))
             return decline(role,"another texture instruction shape");
         for (uint32_t i=0;i<textures;++i) {
-            const uint32_t pc=tree?0x28:depthOnly?(i==0?0x34:0x3c):
+            const uint32_t pc=csdw?(i<5?csdwGroups[i][0]:i==5?0x588:0x594):tree?0x28:depthOnly?(i==0?0x34:0x3c):
                 i<4?groups[i][0]:i==4?0x414:0x41c;
             const Texture* t=texture(pc);
             if (!t || !t->view || !t->sampler || t->scale[0]!=1 || t->scale[1]!=1 ||
                 t->address==d.depth.address || (!depthOnly && t->address==d.color[0].address))
                 return decline(role,"missing, scaled or aliased texture");
-            if (!tree && !depthOnly && i<4) {
+            if (!tree && !depthOnly && i<(csdw?5u:4u)) {
                 if (t->width!=1024 || t->height!=1024) return decline(role,"another shadow map size");
                 for (int j=1;j<4;++j) {
-                    const Texture* other=texture(groups[i][j]);
+                    const Texture* other=texture(csdw?csdwGroups[i][j]:groups[i][j]);
                     if (!other || other->view!=t->view || other->sampler!=t->sampler ||
                         other->address!=t->address || other->width!=t->width || other->height!=t->height ||
                         other->scale[0]!=1 || other->scale[1]!=1)
@@ -1339,7 +1582,7 @@ private:
             images[i]={t->sampler,t->view,VK_IMAGE_LAYOUT_GENERAL};
         }
         Buffer uploaded;
-        if (!gpu.upload(constants, sizeof constants, uploaded)) return decline(role, "no room for skin fetch constants");
+        if (!gpu.upload(constants, csdw?sizeof constants:26*sizeof constants[0], uploaded)) return decline(role, "no room for skin fetch constants");
         if (uploaded.byteOffset) return decline(role,"nonzero constant upload offset");
         buffers[7] = {uploaded.buffer, uploaded.offset, uploaded.range};
         const VkPipeline pipe = pipeline(gpu, role, d);
@@ -1354,7 +1597,7 @@ private:
             vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             vkCmdSetViewport(c, 0, 1, &vp);
             vkCmdSetScissor(c, 0, 1, &sc);
-            VkWriteDescriptorSet writes[14]{};
+            VkWriteDescriptorSet writes[15]{};
             for (uint32_t i = 0; i < 8 + textures; ++i) {
                 auto& w = writes[i];
                 w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1389,7 +1632,7 @@ private:
         std::lock_guard lock(m_);
         const VkPipelineDepthStencilStateCreateInfo& z = d.depthStencil;
         const bool family = role >= kShadowReceiver;
-        const bool familySkin = role == kSkinDepth ||
+        const bool familySkin = role == kCsdwSkinGorePt || role == kSkinDepth ||
             (family && d.vsName && *d.vsName == "vs_sdw_cas3_skin_pt.vso");
         // The same _pt PS claims both rigid and skinned receiver VSs.
         const auto key = std::make_tuple(role + (familySkin ? 256 : 0), int(d.color[0].format), int(d.writeMask & 0xF), int(d.depth.format),
@@ -1400,7 +1643,7 @@ private:
         const VkDevice dev = gpu.device();
         const bool skin = skinRole(role), alpha = alphaRole(role);
         if (!layouts_[role]) {
-            VkDescriptorSetLayoutBinding b[14] = {
+            VkDescriptorSetLayoutBinding b[15] = {
                 {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
                 {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
                 {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
@@ -1419,11 +1662,11 @@ private:
                 for (uint32_t i=0;i<8;++i)
                     b[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,
                           VkShaderStageFlags(i==7?VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT:VK_SHADER_STAGE_VERTEX_BIT),nullptr};
-                const uint32_t images=role==kTreePt?1:role==kSkinDepth?2:role==kShadowReceiverPt?6:4;
+                const uint32_t images=role==kCsdwSkinGorePt?7:role==kTreePt?1:role==kSkinDepth?2:role==kShadowReceiverPt?6:4;
                 for (uint32_t i=8;i<8+images;++i)
                     b[i]={i,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,1,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
             }
-            dl.bindingCount = family ? (role==kTreePt?9:role==kSkinDepth?10:role==kShadowReceiverPt?14:12) :
+            dl.bindingCount = family ? (role==kCsdwSkinGorePt?15:role==kTreePt?9:role==kSkinDepth?10:role==kShadowReceiverPt?14:12) :
                 skin ? (alpha ? 11 : 9) : (alpha ? 5 : 2);
             dl.pBindings = b;
             if (vkCreateDescriptorSetLayout(dev, &dl, nullptr, &setLayouts_[role]) != VK_SUCCESS) return out = VK_NULL_HANDLE;
@@ -1444,11 +1687,14 @@ private:
             (familySkin ? "#define FAMILY_SKIN\n" : "") +
             (role==kSkinDepth ? "#define DEPTH_ONLY\n" : "") :
             std::string(alpha ? "#define ALPHA_TEST\n" : "") + (skin ? "#define PREPASS_SKIN\n" : "");
-        const std::string vertex = role==kTreePt ? std::string(kTreeVs) + kSkinFetch + kTreeMain : family ? std::string(kLongtailVs) + kSkinFetch + kLongtailMain :
+        const std::string vertex = role==kCsdwSkinGorePt ? std::string(kLongtailVs) + kSkinFetch + kCsdwMain : role==kTreePt ? std::string(kTreeVs) + kSkinFetch + kTreeMain : family ? std::string(kLongtailVs) + kSkinFetch + kLongtailMain :
             skin ? std::string(kSkinVs) + kSkinFetch + kSkinMain : std::string(kVs);
         const VkShaderModule vsm = gpu.shader(std::string(kHeader) + defs + vertex, Gpu::Stage::Vertex);
-        const VkShaderModule fsm = gpu.shader(std::string(kHeader) + defs +
-            (role==kTreePt ? kTreeFs : family ? kLongtailFs : role==kSkinHair ? kSkinHairFs : skin ? kSkinFs : kFs), Gpu::Stage::Fragment);
+        const std::string fsHeader=role==kCsdwSkinGorePt ?
+            std::string("#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n") +
+                std::string(kHeader).substr(std::string(kHeader).find('\n')+1) : std::string(kHeader);
+        const VkShaderModule fsm = gpu.shader(fsHeader + defs +
+            (role==kCsdwSkinGorePt ? kCsdwFs : role==kTreePt ? kTreeFs : family ? kLongtailFs : role==kSkinHair ? kSkinHairFs : skin ? kSkinFs : kFs), Gpu::Stage::Fragment);
         if (!vsm || !fsm) return out = VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo st[2]{};
         st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vsm, "main", nullptr};
