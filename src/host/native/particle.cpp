@@ -2576,6 +2576,11 @@ public:
         if (d.vsName)
             for (int i = rbf ? 5 : 0; i < (rbf ? 7 : 5); ++i)
                 if (named(*d.vsName, kVariants[i].vs)) variant = i;
+        if (variant < 0 && rbf) {
+            static thread_local std::string why;
+            why = "an RBF draw with another vertex shader: " + (d.vsName ? *d.vsName : std::string("?"));
+            return decline(why.c_str());
+        }
         if (variant < 0) return decline("another vertex shader");
         const Variant& var = kVariants[variant];
 
