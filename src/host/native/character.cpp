@@ -972,17 +972,17 @@ const Variant kVariants[] = {
      kVsRigid, kPsO1dzt,
      {0x150,0x158,0x2b0,0,0xbc0,0xb4c,0,0,0,0x1178,0x1330,0x1348,0x1180,0x1218,0x1230},
      0, false, "s_o1dzt[mouth].fxo", kVsMouth}, // compare: 0 px (~6,500 draws)
-    // PS 0x53c6bf900 / VS 0x53c616500: keep suffixes exact; compare copies only.
+    // PS 0x53c6bf900 / VS 0x53c616500: keep suffixes exact.
     {"sm_b1dzt[hair].fxo +2", "s_b1dt[hair].fxo +73", "#define HAIR\n#define HAIR_NO_CMASK\n",
      kVsHair, kPsHair,
      {0x128, 0xa74, 0x254, 0xa20, 0xbbc, 0xc04,
-      0x864, 0x874, 0x8ec, 0x8fc, 0, 0, 0, 0, 0}, 0, true},
-    // PS 0x53c73af00 / VS 0x53c616500: exact PS name; compare copies only.
+      0x864, 0x874, 0x8ec, 0x8fc, 0, 0, 0, 0, 0}, 0, false}, // compare: within 6/255 on few px (~650 draws)
+    // PS 0x53c73af00 / VS 0x53c616500: exact PS name.
     {"sm_p1ht[ha][of][dedit][cm].fxo", "s_b1dt[hair].fxo +73", "#define HAIR\n#define HAIR_HT\n#define HAIR_P\n#define HAIR_P_HT\n#define HAIR_HT_CMASK\n",
      kVsHair, kPsHairPHtCmask,
      {0x128, 0, 0x2ac, 0x804, 0x118, 0xa20,
       0x978, 0x988, 0x9a0, 0x9b0, 0, 0, 0, 0, 0},
-     0, true, nullptr, {}, true},
+     0, false, nullptr, {}, true}, // compare: 1 px at 1/255 (~160 draws)
     // Exact suffixed pair; keep unverified draws on compare copies only.
     {"sm_o1dztt[skin].fxo +1", "s_o1dztt[skin].fxo +4", "#define SKIN\n#define SKIN_TT\n",
      kVsSkinTt, kPsSkinTt,

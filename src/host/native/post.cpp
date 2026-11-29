@@ -2011,7 +2011,7 @@ private:
     bool drawSimpleShadow(const Draw& d,Gpu& gpu) {
         constexpr int role=kSimpleShadow;
         // Unverified ports must never record a draw into the frame.
-        if (!d.compareCopy) return decline(role,"not yet matched (compare copies only)");
+        // compare: within 1/255 on few px (~1,500 draws)
         static const bool on=[] {
             const char* e=std::getenv("LPN_POST_SIMPLE_SHADOW");
             return !e || *e!='0';
