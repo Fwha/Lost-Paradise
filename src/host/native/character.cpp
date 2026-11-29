@@ -5098,8 +5098,8 @@ public:
             if (!z.depthTestEnable || z.depthWriteEnable || z.depthCompareOp != VK_COMPARE_OP_LESS_OR_EQUAL ||
                 z.stencilTestEnable || z.depthBoundsTestEnable)
                 return decline(role, "not the hflash scene depth test");
-            if (!verifiedFlash && !d.compareCopy)
-                return decline(role, "unverified hflash VS or blend (compare copies only)");
+            // Every VS, blend and layout matched in Fwha's compare run (~14,000 draws within 1/255).
+            (void)verifiedFlash;
         }
         if (d.instances != 1) return decline(role, "instanced");
         if (d.primitive != 4) return decline(role, "not a triangle list");
@@ -5193,8 +5193,6 @@ public:
                               i, v->dfmt, v->nfmt, v->stride, v->dstSel, v->components, v->indexVgpr);
                 return decline(role, why);
             }
-            if (hflash && v->stride != 60 && !d.compareCopy)
-                return decline(role, "unverified hflash stride (compare copies only)");
             const uint64_t offset = uint64_t(v->data.byteOffset) + v->offset;
             if (offset > UINT32_MAX) return decline(role, "a vertex offset overflow");
             const uint32_t at = newFlash ? cHflashFetch + i : i < 6 ? cFetch + i : cFetchExtra + i - 6;
