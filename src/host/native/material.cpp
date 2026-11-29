@@ -1241,6 +1241,58 @@ constexpr Load kPsLoadsO1d[] = {
     {false, 0xe28, 4, cBlend, 0},
     {false, 0xe9c, 1, cPsFlags, 3},
 };
+// r_p1du.fxo (PS 0x53c5f9d00): retain the loads repeated in separate branches.
+constexpr Load kPsLoadsP1du[] = {
+    {false, 0x20, 1, cPsFlags, 0},
+    {false, 0x44, 2, cPsFlags, 1},
+    {false, 0xb8, 4, cShadowMap, 0},
+    {false, 0xec, 4, cShadowMap, 0},
+    {false, 0x124, 4, cTintBase, 0},
+    {false, 0x17c, 4, cTint, 0},
+    {false, 0x1e8, 4, cPointPos, 0},
+    {false, 0x250, 4, cPointColor, 0},
+    {false, 0x2a0, 4, cPointPos + 1, 0},
+    {false, 0x308, 4, cPointColor + 1, 0},
+    {false, 0x358, 4, cPointPos + 2, 0},
+    {false, 0x3c0, 4, cPointColor + 2, 0},
+    {false, 0x410, 4, cPointPos + 3, 0},
+    {false, 0x478, 4, cPointColor + 3, 0},
+    {false, 0x4e8, 4, cPsCamera, 0},
+    {false, 0x4ec, 8, cDir, 0},
+    {false, 0x4f0, 1, cMisc, 1},
+    {false, 0x4f4, 8, cMaterial, 0},
+    {false, 0x4f8, 8, cMul, 0},
+    {false, 0x4fc, 4, cExposure, 0},
+    {false, 0x500, 4, cAmbient, 0},
+    {false, 0x504, 2, cUvScale, 0},
+    {false, 0x58c, 8, cLight, 0},
+    {false, 0x67c, 4, cAmbientTint, 0},
+    {false, 0x6d0, 1, cMisc, 0},
+    {false, 0x9bc, 8, cDistFog, 0},
+    {false, 0xa14, 1, cUvBlock, 0},
+    {false, 0xa38, 1, cMisc, 3},
+    {false, 0xa4c, 1, cMisc, 2},
+    {false, 0xa50, 1, cMisc2, 2},
+    {false, 0xa54, 1, cPsFlags, 0},
+    {false, 0xa58, 4, cOutScale, 0},
+    {false, 0xac4, 2, cPsFlags, 1},
+    {false, 0xac8, 1, cMask0, 0},
+    {false, 0xacc, 4, cMask1, 0},
+    {false, 0xad0, 1, cMask0, 1},
+    {false, 0xad4, 1, cMask0, 2},
+    {false, 0xad8, 1, cMisc2, 3},
+    {false, 0xc1c, 2, cMask2, 0},
+    {false, 0xc78, 2, cMask2, 2},
+    {false, 0xc7c, 1, cMask0, 3},
+    {false, 0xd4c, 4, cMask3, 0},
+    {false, 0xd50, 2, cMask4, 0},
+    {false, 0xd54, 1, cMask4, 2},
+    {false, 0xe10, 2, cMask5, 0},
+    {false, 0xe14, 1, cMask4, 3},
+    {false, 0xe60, 1, cPsFlags, 0},
+    {false, 0xe7c, 4, cBlend, 0},
+    {false, 0xef0, 1, cPsFlags, 3},
+};
 constexpr Load kPsLoadsA2d[] = {
     {false, 0x30, 4, cUvScale, 0},
     {false, 0x94, 1, cPsFlags, 0},
@@ -1639,9 +1691,10 @@ const Variant kVariants[] = {
      {0x38, 0x15c, 0x1e8, 0x8e8, 0x8e0, 0x9ac, 0xe3c, 0xd84, 0xd8c, 0}, 8, 0x804, false, 0x644}, // compare: within 1/255 (~1,500 draws)
     {"r_a1x.fxo", "", kPsLoadsA1x, count(kPsLoadsA1x), {0, 0, 0, 0, 0x24}, 9, 0}, // compare: at most 2/255 (~7,300 draws)
     {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kPsLoadsPlantAg, count(kPsLoadsPlantAg), {0, 0xd0, 0, 0x614, 0x584, 0, 0, 0x98c, 0x994, 0}, 10, 0}, // compare: within 1/255 (~170 draws)
+    {"r_p1du.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define SPECULAR_GREEN\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1du, count(kPsLoadsP1du), {0, 0xa0, 0, 0x64c, 0x690, 0x6e0, 0, 0xae8, 0xaf0, 0}, 5, 0, true},
 };
 
-constexpr int kVariantCount = 27;
+constexpr int kVariantCount = 28;
 constexpr VertexShaderInfo kVertexShaders[11] = {
     {"r_b1dst_a(vr)2d.fxo", "", kVsLoads, count(kVsLoads), {3, 4, 4, 4, 2, 2, 4}, 7},
     {"r_b1dst.fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsSimple, count(kVsLoadsSimple), {3, 3, 4, 4, 2, 4, 0}, 6},
@@ -1861,7 +1914,7 @@ float tone(float v, float exposure) {
     float den = x * (uintBitsToFloat(0x3e19999au) * x + 0.5) + uintBitsToFloat(0x3d75c290u);
     return sqrt(clamp(uintBitsToFloat(0x3fb0852eu) * (num / den) + uintBitsToFloat(0xbdbc49cau), 0.0, 1.0));
 }
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
 float depthAt(vec2 uv) { vec4 m = cf(50); return mul(m.y, 1.0 / (m.x + at(7, uv).r)); }
 #else
 float depthAt(vec2 uv) { vec4 m = cf(50); return m.y / (at(7, uv).r + m.x); }
@@ -1878,7 +1931,7 @@ void main() {
 #endif
     vec2 uv0 = a0.xy, uv1 = a0.zw;
     vec2 ruv = gl_FragCoord.xy * rasterToUV;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
     vec3 P = a6.xyz, gn = a3.xyz;
     float ni = inversesqrt(mac(gn.z, gn.z, mac(gn.y, gn.y, mul(gn.x, gn.x))));
     vec3 N = vec3(mul(gn.x, ni), mul(gn.y, ni), mul(gn.z, ni));
@@ -1944,7 +1997,7 @@ void main() {
         vec4 g = at(1, ruv);
         shR = g.r, shG = g.g, cover = g.a;
         for (int i = 0; i < 2; ++i) {
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
             shR = mac(rm.x, shR, rm.y); shG = mac(shG, rm.z, rm.w);
 #else
             shR = rm.x * shR + rm.y; shG = shG * rm.z + rm.w;
@@ -1953,14 +2006,14 @@ void main() {
         }
     }
     vec3 tb = cf(23).xyz;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
     vec3 dirTint;
     for (int i = 0; i < 3; ++i) dirTint[i] = mac(1.0 - tb[i], mul(shR, shG), tb[i]);
 #else
     vec3 dirTint = tb + (1.0 - tb) * (shR * shG);
 #endif
     vec3 indTint = dirTint;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
     if (has(flags, 8u)) {
         vec4 tt = cf(24);
         for (int i = 0; i < 3; ++i) indTint[i] = mul(tt.z + tt.w, mac(dirTint[i], tt.x, tt.y));
@@ -1974,7 +2027,7 @@ void main() {
         if (!has(flags, 0x10000u << uint(i))) continue;
         vec4 pp = cf(25 + i), pc = cf(29 + i);
         vec3 d = P - pp.xyz;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
         float d2 = mac(d.z, d.z, mac(d.y, d.y, mul(d.x, d.x)));
         float nd = mac(d.z, N.z, mac(N.y, d.y, mul(N.x, d.x)));
         float lam = clamp(mul(-inversesqrt(d2), nd), 0.0, 1.0);
@@ -1984,7 +2037,7 @@ void main() {
 #endif
         if (lam > 0.0) {
             float o = max(0.0, sqrt(d2) - pc.w);
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
             float att = clamp(mac(uintBitsToFloat(0x3f808102u),
                                   1.0 / mac(mul(pp.w, o), o, 1.0),
                                   uintBitsToFloat(0xbb810205u)), 0.0, 1.0);
@@ -2004,19 +2057,70 @@ void main() {
     vec4 camv = cf(33);
 #endif
     vec3 cs = P - camv.xyz;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
     float cd2 = mac(cs.z, cs.z, mac(cs.y, cs.y, mul(cs.x, cs.x)));
 #else
     float cd2 = dot(cs, cs);
 #endif
     vec3 away = cs * inversesqrt(cd2);
     vec3 d0 = cf(41).xyz, d1 = cf(42).xyz;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
     float nl0 = min(1.0, max(0.0, -mac(d0.z, N.z, mac(d0.y, N.y, mul(d0.x, N.x)))));
     float nl1 = min(1.0, max(0.0, -mac(d1.z, N.z, mac(d1.y, N.y, mul(d1.x, N.x)))));
 #else
     float nl0 = clamp(-dot(d0, N), 0.0, 1.0), nl1 = clamp(-dot(d1, N), 0.0, 1.0);
 #endif
+#ifdef P1DU_MATERIAL
+    // 0x518..0x64c: geometric-normal lobes, then the screen-light sample.
+    float invDistance = inversesqrt(cd2);
+    vec3 h0, h1 = away;
+    for (int i = 0; i < 3; ++i) h0[i] = mac(invDistance, cs[i], d0[i]);
+    h1.y = mac(invDistance, cs.y, uintBitsToFloat(0xbe99999au));
+    float h02 = mac(h0.z, h0.z, mac(h0.y, h0.y, mul(h0.x, h0.x)));
+    float h12 = mac(h1.z, h1.z, mac(h1.y, h1.y, mul(h1.x, h1.x)));
+    float nh0 = mac(N.z, h0.z, mac(N.y, h0.y, mul(h0.x, N.x)));
+    float nh1 = mac(N.z, h1.z, mac(N.y, h1.y, mul(h1.x, N.x)));
+    float lobe0 = exp2(mul(cf(38).w, log2(clamp(mul(-inversesqrt(h02), nh0), 0.0, 1.0))));
+    float lobe1 = exp2(mul(cf(38).w, log2(clamp(mul(-inversesqrt(h12), nh1), 0.0, 1.0))));
+    vec4 mul0 = cf(34), misc = cf(36);
+    vec4 screenLight = at(3, ruv); // 0x64c, before base and specular
+    vec4 base = at(4, uv0);        // 0x690
+#ifdef SPECULAR_GREEN
+    float specMat = at(5, uv0 * cf(21).xy).g; // 0x6e0
+#endif
+    float invExposure = 1.0 / cf(39).z;
+    float blendBase = mac(1.0 - misc.x, shG, misc.x);
+    float screenSpec = mul(mul(screenLight.a, invExposure), shG);
+    vec3 tc;
+    // 0x5ec..0x93c: preserve the product/multiply-add order of each colour.
+    for (int i = 0; i < 3; ++i) {
+        float dc = mul(cf(37)[i], mul0[i]);
+        float spc = mul(cf(38)[i], cf(35)[i]);
+        float vt = mul(a1[i], cover), it = mul(cover, indTint[i]);
+        float bp = a4[i] + point[i];
+        float directSpec = mul(mul(cf(45)[i], lobe0), dirTint[i]);
+        directSpec = mac(mul(2.0, misc.y), mul(mul(cf(46)[i], lobe1), nl1), directSpec);
+        directSpec = mul(mul(vt, spc), directSpec);
+        float indirectSpec = mac(mul(a5[i], spc), bp, screenSpec);
+        float spec = mac(indirectSpec, mul(lobe1, it), directSpec);
+        float ld = mul(mul(cf(45)[i], dirTint[i]), nl0);
+        ld = mac(nl1, mul(cf(46)[i], shG), ld);
+        float b2 = mul(base[i], base[i]);
+        float ambient = mac(mul(cf(35).w, cf(43)[i]), b2, cf(40)[i]);
+        float diffuse = mul(vt, mac(dc, ld, ambient));
+        float indirect = mul(mul(a5[i], dc), bp);
+        indirect = mac(mul(screenLight[i], invExposure), shG, indirect);
+        diffuse = mac(blendBase, mul(it, indirect), diffuse);
+        float lin = mac(spec, specMat, mul(b2, diffuse));
+        float tx = mul(mul(cf(39).x, lin), 2.0);
+        float den = mac(uintBitsToFloat(0x3e19999au), tx, 0.5);
+        den = mac(tx, den, uintBitsToFloat(0x3d75c290u));
+        float num = mac(uintBitsToFloat(0x3e19999au), tx, uintBitsToFloat(0x3d4ccccdu));
+        num = mac(num, tx, uintBitsToFloat(0x3b83126fu));
+        tc[i] = sqrt(clamp(mac(uintBitsToFloat(0x3fb0852eu), mul(1.0 / den, num),
+                               uintBitsToFloat(0xbdbc49cau)), 0.0, 1.0));
+    }
+#else
 #ifndef DIFFUSE_MATERIAL
     vec3 h0 = away + d0, h1 = away + vec3(0.0, uintBitsToFloat(0xbe99999au), 0.0);
     vec4 m0 = cf(37), m1 = cf(38), mul0 = cf(34), mul1 = cf(35), misc = cf(36);
@@ -2201,22 +2305,30 @@ void main() {
                                uintBitsToFloat(0xbdbc49cau)), 0.0, 1.0));
     }
 #endif
+#endif
     vec3 color = tc;
     float fogAmount = 0.0;
     if (has(flags, 4u)) color += a2.rgb;
     vec4 df0 = cf(47), df1 = cf(48);
     if (has(flags, 0x400000u) && !has(flags, 4u)) {
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
         fogAmount = clamp(mac(df1.z, sqrt(cd2), df1.w), 0.0, 1.0);
 #else
         fogAmount = clamp(df1.z * sqrt(cd2) + df1.w, 0.0, 1.0);
 #endif
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
         for (int i = 0; i < 3; ++i) color[i] = mac(fogAmount, -tc[i], mac(df0[i], fogAmount, tc[i]));
 #else
         color = tc * (1.0 - fogAmount) + df0.xyz * fogAmount;
 #endif
     }
+#ifdef P1DU_MATERIAL
+#ifdef MATERIAL_ALPHA_TEST
+    // 0xa14..0xa24: raw base alpha, after fog; only survivors sample the mask.
+    if (cf(70).x > base.a) discard;
+#endif
+    float alpha = mul(mul(cf(44).z, mul(misc.w, misc.z)), base.a);
+#else
 #ifdef MODULATED_ALPHA_TEST
     float alphaGain = mul(mul(misc.z, misc.w), cf(44).z);
     alphaGain = mul(alphaGain, base.a);
@@ -2224,6 +2336,7 @@ void main() {
     float alpha = mul(alphaGain, a1.w);
 #else
     float alpha = misc.z * misc.w * mul0.w * base.a;
+#endif
 #endif
     if (!has(flags, 8u)) { vec4 os = cf(49); color *= os.xyz; alpha *= os.w; }
 
@@ -2239,12 +2352,12 @@ void main() {
 #endif
         vec3 sn = 2.0 * at(8, ruv).rgb - 1.0;
         float dStart = k1.x, dNear = k1.y, dEnd = k1.z, minRadius = k1.w;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
         float radiusFade = clamp(mac(-(z - dStart), 1.0 / (dEnd - dStart), 1.0), 0.0, 1.0);
 #else
         float radiusFade = clamp(1.0 - (z - dStart) / (dEnd - dStart), 0.0, 1.0);
 #endif
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
         float ir = 1.0 / (dStart - dNear);
         float nearRamp = clamp(mac(-dNear, ir, mul(z, ir)), 0.0, 1.0);
 #else
@@ -2253,7 +2366,7 @@ void main() {
         vec2 sdir = rasterToUV * vec2(sn.x, -sn.y);
         float nr = nearRamp * max(minRadius, k0.z * radiusFade);
         vec3 np = at(8, ruv + sdir * nr).rgb, nm = at(8, ruv - sdir * nr).rgb;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
         float snsum = (sn.x + sn.y) + sn.z;
         float rp = mul(mul(np.x, sn.x), 2.0);
         rp = mac(2.0, mul(np.y, sn.y), rp);
@@ -2267,19 +2380,19 @@ void main() {
         float normalEdge = 0.0, depthEdge = 0.0, facingMask = 0.0;
         const float eps = uintBitsToFloat(0x3b808081u);
         if (has(mf, 4u)) {
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
             float ag = mac(0.5, rmn, 0.5);
             ag = mul(mac(rp, ag, ag), 0.5);
 #else
             float ag = 0.25 * (rp + 1.0) * (rmn + 1.0);
 #endif
             float ag2 = ag * ag;
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
             float passed = ag2 + eps >= mac(-k2.y, nearRamp, 1.0) ? 1.0 : 0.0;
 #else
             float passed = ag2 + eps >= 1.0 - k2.y * nearRamp ? 1.0 : 0.0;
 #endif
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
             float sup = mac(1.0 - k2.x, clamp(passed + ag2, 0.0, 1.0), k2.x);
             normalEdge = mac(-nearRamp, sup, nearRamp);
 #else
@@ -2291,7 +2404,7 @@ void main() {
         if (has(mf, 8u)) {
             float dr = nearRamp * max(minRadius, k2.z * radiusFade);
             float dp = depthAt(ruv + sdir * dr), dm = depthAt(ruv - sdir * dr);
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
             float resp = mac(-0.5, (mul(-2.0, z) + dp) + dm, 1.0);
             float passed = resp + eps >= mac(-k0.w, nearRamp, 1.0) ? 1.0 : 0.0;
             float sup = mac(1.0 - k2.w, clamp(passed + resp, 0.0, 1.0), k2.w);
@@ -2305,13 +2418,13 @@ void main() {
         }
 #endif
         if (has(mf, 2u)) {
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
             float facing = clamp(-mac(away.z, N.z, mac(away.y, N.y, mul(N.x, away.x))), 0.0, 1.0);
 #else
             float facing = clamp(-dot(N, away), 0.0, 1.0);
 #endif
             float far_ = k3.x, near_ = min(k3.y, far_ + uintBitsToFloat(0xba83126fu));
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
             float invRange = 1.0 / (far_ - near_);
             float ramp = clamp(mac(near_, -invRange, mul(z, invRange)), 0.0, 1.0);
             float width = mac(ramp, k4.y - k3.z, k3.z);
@@ -2332,7 +2445,7 @@ void main() {
             facingMask = thr > 0.0 ? cand * (resp >= thr ? 1.0 : 0.0) : cand;
         }
         mask = max(depthEdge, max(facingMask, normalEdge));
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
         mask = mul(max(1.0 - k5.y, clamp(mac(-(z - dStart), 1.0 / (k5.x - dStart), 1.0), 0.0, 1.0)), mask);
         mask = mac(mask, -fogAmount, mask);
 #else
@@ -2346,7 +2459,7 @@ void main() {
     float alpha1 = alpha;
     if (has(flags, 0x800000u)) {
         vec4 bl = cf(56);
-#ifdef DIFFUSE_MATERIAL
+#if defined(DIFFUSE_MATERIAL) || defined(P1DU_MATERIAL)
         for (int i = 0; i < 3; ++i) color[i] = mac(-bl[i], bl.w, mac(bl.w, color[i], bl[i]));
 #else
         color = bl.xyz + bl.w * color - bl.xyz * bl.w;
@@ -2357,7 +2470,11 @@ void main() {
         alpha = alpha1;
 #endif
     }
+#ifdef P1DU_MATERIAL
+    float alpha0 = has(pf.w, 1u) ? clamp(mul(uintBitsToFloat(0x3a4d9a68u), gl_FragCoord.w), 0.0, 1.0) : alpha;
+#else
     float alpha0 = has(pf.w, 1u) ? clamp(uintBitsToFloat(0x3a4d9a68u) * gl_FragCoord.z, 0.0, 1.0) : alpha;
+#endif
     uvec4 so = cb.c[69];
     o0 = swz(half4(vec4(color, alpha0)), so.x);
     o1 = swz(half4(vec4(mask, 0.0, 0.0, alpha1)), so.y);
