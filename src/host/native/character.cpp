@@ -1163,7 +1163,7 @@ const Variant kVariants[] = {
      {0, 0, 0x188, 0, 0x188}, 0xd1c, false, nullptr, {}, true}, // compare: within 1/255 (~400 draws)
     {"ps_hflash_edge_ex.pso", "vs_hflash_edge_ex.vso", "",
      kVsHflash, kPsHflash, {0x30, 0, 0, 0, 0x38},
-     0, true, nullptr, {}, true},
+     0, false, nullptr, {}, true}, // compare: 0 px (83 draws); other VS, blends, strides decline
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
