@@ -47,7 +47,8 @@ enum : uint32_t {
     cOut = 455,      // swizzles xy, clipZHalf z
     cPalette = 456,  // x: palette first dword, including Buffer::byteOffset
     cVHair = 457, // VSV[0x10]: original hair material buffer layout
-    kConstants = 460,
+    cFetchExtra = 460, // two additional fetch inputs for SKIN_TT
+    kConstants = 462,
     kDeformations = 4,
 };
 
@@ -76,6 +77,24 @@ constexpr Load kVsSkin[] = {
     V(0x48c, 16, cVF0, 0x040),
     V(0x5b8, 8, cV30, 0),
     V(0x5bc, 4, cV30, 0x020),
+};
+// s_o1dztt[skin].fxo +4 (0x53c68ab00).
+constexpr Load kVsSkinTt[] = {
+    V(0x114, 1, cV0, 0x12c),
+    V(0x2d4, 4, cV0, 0x0d0),
+    V(0x2d8, 4, cV0, 0x050),
+    V(0x2dc, 4, cV0, 0x090),
+    V(0x358, 1, cV40, 0x000),
+    V(0x35c, 4, cV10, 0x170),
+    V(0x3ac, 4, cV30, 0x220),
+    V(0x3d0, 4, cV10, 0x160),
+    V(0x40c, 16, cV30, 0x030),
+    V(0x410, 4, cV30, 0x220),
+    V(0x480, 4, cVF1, 0x080),
+    V(0x484, 16, cVF0, 0x040),
+    V(0x5b8, 8, cV30, 0x000),
+    V(0x5bc, 4, cV30, 0x020),
+    V(0x5c0, 8, cV10, 0x000),
 };
 constexpr Load kVsRigid[] = {
     V(0x114, 1, cV0, 0x12c),
@@ -161,6 +180,76 @@ constexpr Load kPsSkin[] = {
     P(0x1900, 1, cP60, 0x11c),
     P(0x1928, 4, cView, 0x230),
     P(0x19a0, 1, cView, 0x22c),
+};
+// sm_o1dztt[skin].fxo +1 (0x53c719100).
+constexpr Load kPsSkinTt[] = {
+    P(0x024, 1, cP60, 0x0dc),
+    P(0x074, 4, cP60, 0x0d0),
+    P(0x078, 4, cP60, 0x050),
+    P(0x0d4, 4, cP60, 0x090),
+    P(0x120, 1, cFlags, 0x000),
+    P(0x124, 2, cView, 0x218),
+    P(0x16c, 4, cP10, 0x0f0),
+    P(0x27c, 1, cP70, 0x0ac),
+    P(0x280, 4, cP90, 0x070),
+    P(0x288, 4, cP10, 0x000),
+    P(0x28c, 1, cP70, 0x088),
+    P(0x4cc, 4, cP30, 0x0a0),
+    P(0x4d0, 4, cP30, 0x020),
+    P(0x600, 4, cP30, 0x0b0),
+    P(0x604, 4, cP30, 0x030),
+    P(0x738, 4, cP30, 0x0c0),
+    P(0x73c, 4, cP30, 0x040),
+    P(0x874, 4, cP30, 0x0d0),
+    P(0x878, 4, cP30, 0x050),
+    P(0xbc8, 16, cP20, 0x4f0),
+    P(0xbd4, 16, cP20, 0x530),
+    P(0xbdc, 1, cView, 0x22c),
+    P(0xc70, 8, cP30, 0x080),
+    P(0xc74, 8, cP70, 0x060),
+    P(0xc78, 1, cP90, 0x134),
+    P(0xc90, 4, cP90, 0x020),
+    P(0xc94, 4, cP30, 0x120),
+    P(0xc9c, 2, cP0, 0x040),
+    P(0xca0, 1, cP0, 0x048),
+    P(0xca4, 1, cP0, 0x00c),
+    P(0xca8, 4, cP30, 0x060),
+    P(0xe74, 8, cP30, 0x000),
+    P(0xe84, 4, cP30, 0x0e0),
+    P(0xfbc, 4, cP30, 0x100),
+    P(0xfc0, 8, cP70, 0x090),
+    P(0xfcc, 4, cP60, 0x110),
+    P(0xfe0, 8, cP60, 0x000),
+    P(0xfe4, 16, cP20, 0x570),
+    P(0xfec, 4, cP20, 0x5b0),
+    P(0x13a4, 16, cP0, 0x000),
+    P(0x14e4, 4, cView, 0x220),
+    P(0x14e8, 8, cP10, 0x010),
+    P(0x156c, 1, cP50, 0x01c),
+    P(0x1570, 1, cP70, 0x09c),
+    P(0x1574, 1, cP60, 0x00c),
+    P(0x1578, 1, cFlags, 0x000),
+    P(0x157c, 4, cP10, 0x030),
+    P(0x15e4, 2, cView, 0x218),
+    P(0x15e8, 1, cP0, 0x02c),
+    P(0x15ec, 4, cP0, 0x284),
+    P(0x15f0, 1, cP0, 0x03c),
+    P(0x15f4, 1, cP0, 0x26c),
+    P(0x15f8, 1, cP0, 0x00c),
+    P(0x173c, 2, cP0, 0x270),
+    P(0x1740, 1, cP0, 0x054),
+    P(0x17a8, 2, cP0, 0x260),
+    P(0x17ac, 1, cP0, 0x268),
+    P(0x1888, 4, cP0, 0x2a0),
+    P(0x188c, 2, cP0, 0x278),
+    P(0x1890, 1, cP0, 0x058),
+    P(0x1894, 1, cP0, 0x280),
+    P(0x1950, 2, cP0, 0x294),
+    P(0x1954, 1, cP0, 0x29c),
+    P(0x19a4, 1, cFlags, 0x000),
+    P(0x19a8, 1, cP60, 0x11c),
+    P(0x19d0, 4, cView, 0x230),
+    P(0x1a48, 1, cView, 0x22c),
 };
 constexpr Load kPsRigid[] = {
     P(0x020, 1, cP60, 0x0dc),
@@ -829,6 +918,7 @@ enum {
     tRamp0, tRamp1, tRampShadow,
     tDepth, tDepthPlus, tDepthMinus,
     tScreenNormal, tNormalPlus, tNormalMinus,
+    tNormalBlend,
     kTextures
 };
 struct Variant {
@@ -893,9 +983,17 @@ const Variant kVariants[] = {
      {0x128, 0, 0x2ac, 0x804, 0x118, 0xa20,
       0x978, 0x988, 0x9a0, 0x9b0, 0, 0, 0, 0, 0},
      0, true, nullptr, {}, true},
+    // Exact suffixed pair; keep unverified draws on compare copies only.
+    {"sm_o1dztt[skin].fxo +1", "s_o1dztt[skin].fxo +4", "#define SKIN\n#define SKIN_TT\n",
+     kVsSkinTt, kPsSkinTt,
+     {0x1d0, 0x1e0, 0x154, 0xc88, 0xfd8, 0xfb4,
+      0xe64, 0xe6c, 0xe5c, 0x1608, 0x17d0, 0x17e8,
+      0x1610, 0x16a8, 0x16c0, 0x1d8}, 0, true},
 };
 constexpr int kVariantCount = std::size(kVariants);
 constexpr int kO1dztRole = 10;
+constexpr int kSkinTtRole = 13;
+static_assert(kSkinTtRole == kVariantCount && kSkinTtRole < 48);
 
 constexpr const char* kHeader = R"(#version 450
 layout(set = 0, binding = 7, std430) readonly buffer C { uvec4 c[]; } cb;
@@ -3161,6 +3259,59 @@ void main() {
 }
 )";
 
+// Compose only the new role: established GLSL strings remain byte-identical.
+// Each replacement is a SKIN_TT alternative to the sibling source.
+std::string skinTtSource(std::string source, bool vertex) {
+    const auto select = [&](const char* sibling, const char* tt) {
+        source.replace(source.find(sibling), std::strlen(sibling),
+                       std::string("#ifdef SKIN_TT\n") + tt + "\n#else\n" + sibling + "\n#endif");
+    };
+    if (vertex) {
+        select(R"(layout(set = 0, binding = 5, std430) readonly buffer VBuf5 { uint w[]; } v5;)",
+R"(layout(set = 0, binding = 5, std430) readonly buffer VBuf5 { uint w[]; } v5;
+layout(set = 0, binding = 10, std430) readonly buffer VBuf6 { uint w[]; } v6;
+layout(set = 0, binding = 11, std430) readonly buffer VBuf7 { uint w[]; } v7;)");
+        select(R"(    default: return v5.w[i];)",
+R"(    case 5u: return v5.w[i];
+    case 6u: return v6.w[i];
+    default: return v7.w[i];)");
+        select(R"(    uvec4 s = cb.c[449 + int(b)];)",
+R"(    uvec4 s = cb.c[b < 6u ? 449 + int(b) : 460 + int(b) - 6];)");
+        select(R"(    vec2 uv = fetch(5u).xy;)",
+R"(    vec2 uv = fetch(7u).xy;)");
+        select(R"(    p2 = vec4(uv,en.w,0.0);)",
+R"(    vec4 m0 = fetch(5u), m1 = fetch(6u);
+    float blend = mul(F(V10,0),m0.x);
+    blend = mac(F(V10,4),m0.y,blend);
+    blend = mac(F(V10,8),m0.z,blend);
+    blend = mac(F(V10,12),m0.w,blend);
+    blend = mac(F(V10,16),m1.x,blend);
+    blend = mac(F(V10,20),m1.y,blend);
+    blend = mac(F(V10,24),m1.z,blend);
+    blend = sat(mac(F(V10,28),m1.w,blend));
+    p2 = vec4(uv,en.w,blend);)");
+    } else {
+        select(R"(layout(set = 0, binding = 8) uniform sampler2D tex[15];)",
+R"(layout(set = 0, binding = 8) uniform sampler2D tex[16];)");
+        select(R"(    vec2 encodedXY = at(0,uv).rg;        // 1c8 / 150)",
+R"(    vec2 encodedXY = at(0,uv).rg;        // 0x1d0
+    vec2 blendXY = at(15,uv).rg;          // 0x1d8: implicit LOD, before specular)");
+        select(R"(    vec2 nxy = mac(2.0,encodedXY,vec2(-1.0));)",
+R"(    // 0x2b4-0x344: weight the first normal toward 0.5, then overlay.
+    vec2 weighted = mac(a2.w,add(vec2(-0.5),encodedXY),vec2(0.5));
+    vec2 remaining = sub(vec2(1.0),weighted);
+    vec2 product = mul(blendXY,remaining);
+    vec2 high = fma(-weighted,vec2(2.0),vec2(2.0));
+    high = mac(-2.0,product,high);
+    high = sub(vec2(1.0),high);
+    vec2 low = mul(mul(blendXY,weighted),2.0);
+    vec2 overlaid = vec2(blendXY.x < 0.5 ? low.x : high.x,
+                         blendXY.y < 0.5 ? low.y : high.y);
+    vec2 nxy = mac(2.0,overlaid,vec2(-1.0));)");
+    }
+    return source;
+}
+
 bool named(const std::string& name, const char* wanted) {
     return name == wanted || (!std::strstr(wanted, " +") &&
                               name.rfind(std::string(wanted) + " +", 0) == 0);
@@ -3257,12 +3408,14 @@ public:
         if (vsCountValue > 1 || psCountValue > 1.0f)
             return decline(role, "more than one deformation entry");
 
-        // All four VSs use v4, v8, v12, v16, v20 and v24.
+        // The first six fetch slots keep their established bindings; SKIN_TT adds two.
         // VSV[0x20] is deliberately found separately by its first use PC.
-        const VertexBuffer* slot[6] = {};
+        const bool skinTt = role == kSkinTtRole;
+        const int inputCount = skinTt ? 8 : 6;
+        const VertexBuffer* slot[8] = {};
         const VertexBuffer* palette = nullptr;
         for (const VertexBuffer& v : d.vertex) {
-            if (v.slot >= 0 && v.slot < 6 && v.components) {
+            if (v.slot >= 0 && v.slot < inputCount && v.components) {
                 if (slot[v.slot]) return decline(role, "duplicate vertex input");
                 slot[v.slot] = &v;
             } else if (v.slot < 0 && v.pc == 0x74) {
@@ -3270,8 +3423,9 @@ public:
                 palette = &v;
             }
         }
-        const uint32_t used[] = {3, 4, 4, role == 1 ? 4u : 3u, 4, 2};
-        for (int i = 0; i < 6; ++i) {
+        const uint32_t used[] = {3, 4, 4, role == 1 || skinTt ? 4u : 3u,
+                                 4, skinTt ? 4u : 2u, 4, 2};
+        for (int i = 0; i < inputCount; ++i) {
             const VertexBuffer* v = slot[i];
             if (!v) return decline(role, "a vertex input missing");
             bool plain = v->components >= used[i] && formatComponents(v->dfmt) >= used[i];
@@ -3286,9 +3440,10 @@ public:
             }
             const uint64_t offset = uint64_t(v->data.byteOffset) + v->offset;
             if (offset > UINT32_MAX) return decline(role, "a vertex offset overflow");
-            c[cFetch + i][0] = uint32_t(offset / 4);
-            c[cFetch + i][1] = v->stride / 4;
-            c[cFetch + i][2] = v->dfmt | v->nfmt << 4;
+            const uint32_t at = i < 6 ? cFetch + i : cFetchExtra + i - 6;
+            c[at][0] = uint32_t(offset / 4);
+            c[at][1] = v->stride / 4;
+            c[at][2] = v->dfmt | v->nfmt << 4;
         }
         if (!palette || !palette->data.buffer) return decline(role, "no palette at vertex PC 0x74");
         // The typed instruction explicitly selects float4. Its element index
@@ -3338,18 +3493,21 @@ public:
         if (!logged_[role].exchange(true))
             std::fprintf(stderr, "[native] character: drawing %s natively\n", var.ps);
 
-        std::array<VkDescriptorBufferInfo, 8> buffers{};
+        std::array<VkDescriptorBufferInfo, 10> buffers{};
         for (int i = 0; i < 6; ++i)
             buffers[i] = {slot[i]->data.buffer, slot[i]->data.offset, slot[i]->data.range};
         buffers[6] = {palette->data.buffer, palette->data.offset, palette->data.range};
         buffers[7] = {constants.buffer, constants.offset, constants.range};
+        if (skinTt)
+            for (int i = 6; i < 8; ++i)
+                buffers[i + 2] = {slot[i]->data.buffer, slot[i]->data.offset, slot[i]->data.range};
         const VkViewport viewport = d.vkViewport;
         const VkRect2D scissor{{d.scissor[0], d.scissor[1]},
                               {uint32_t(d.scissor[2]), uint32_t(d.scissor[3])}};
         std::array<uint32_t, 6> st;
         for (int i = 0; i < 2; ++i) st[i * 3] = d.stencilRef[i], st[i * 3 + 1] = d.stencilCompare[i], st[i * 3 + 2] = d.stencilWrite[i];
         gpu.beginRendering(d.color, 2, d.depth, d.hasStencil);
-        gpu.record([pipe, layout = layout_, buffers, images, cube, viewport, scissor,
+        gpu.record([pipe, layout = layout_, buffers, images, cube, skinTt, viewport, scissor,
                     index = d.index, firstIndex = d.firstIndex, indexed = d.indexed,
                     indexType = d.indexType, count = d.count, st, bc = std::to_array(d.blendConstants),
                     pushSet = gpu.pushDescriptorSet()](VkCommandBuffer cmd) {
@@ -3363,7 +3521,7 @@ public:
             }
             vkCmdSetViewport(cmd, 0, 1, &viewport);
             vkCmdSetScissor(cmd, 0, 1, &scissor);
-            VkWriteDescriptorSet writes[10]{};
+            VkWriteDescriptorSet writes[12]{};
             for (uint32_t i = 0; i < 8; ++i) {
                 writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 writes[i].dstBinding = i;
@@ -3383,7 +3541,18 @@ public:
                 writes[9].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 writes[9].pImageInfo = &cube;
             }
-            pushSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, cube.imageView ? 10 : 9, writes);
+            uint32_t writeCount = cube.imageView ? 10 : 9;
+            if (skinTt) {
+                for (uint32_t i = 0; i < 2; ++i) {
+                    auto& w = writes[writeCount++];
+                    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    w.dstBinding = 10 + i;
+                    w.descriptorCount = 1;
+                    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    w.pBufferInfo = &buffers[8 + i];
+                }
+            }
+            pushSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, writeCount, writes);
             if (indexed) {
                 vkCmdBindIndexBuffer(cmd, index.buffer, index.offset + index.byteOffset, indexType);
                 vkCmdDrawIndexed(cmd, count, 1, firstIndex, 0, 0);
@@ -3540,7 +3709,7 @@ private:
         VkPipeline& out = pipes_[key];
         const VkDevice dev = gpu.device();
         if (!layout_) {
-            VkDescriptorSetLayoutBinding bindings[10]{};
+            VkDescriptorSetLayoutBinding bindings[12]{};
             for (uint32_t i = 0; i < 8; ++i)
                 bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                                VkShaderStageFlags(i < 7 ? VK_SHADER_STAGE_VERTEX_BIT :
@@ -3551,7 +3720,9 @@ private:
             dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
             bindings[9] = {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                            VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-            dl.bindingCount = 10;
+            bindings[10] = {10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+            bindings[11] = {11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+            dl.bindingCount = 12;
             dl.pBindings = bindings;
             if (!setLayout_ && vkCreateDescriptorSetLayout(dev, &dl, nullptr, &setLayout_) != VK_SUCCESS)
                 return out = VK_NULL_HANDLE;
@@ -3563,14 +3734,16 @@ private:
         }
         const std::string header = kHeader;
         const std::string defines = kVariants[role - 1].defines;
-        const std::string vsSource = role == kO1dztRole
+        std::string vsSource = role == kO1dztRole
             ? header + "#define main characterMain\n" + kVs + kO1dztVsSuffix
             : header + defines + kVs;
+        if (role == kSkinTtRole) vsSource = skinTtSource(std::move(vsSource), true);
         const VkShaderModule vs = gpu.shader(vsSource, Gpu::Stage::Vertex);
         const std::string fsHeader =
             "#version 450\n#extension GL_EXT_demote_to_helper_invocation : require\n" +
             header.substr(header.find('\n') + 1);
         std::string fsSource = fsHeader + defines + (role == kO1dztRole ? kO1dztFs : kFs);
+        if (role == kSkinTtRole) fsSource = skinTtSource(std::move(fsSource), false);
         if (defines.find("#define HAIR_HT_CMASK\n") != std::string::npos) {
             // Inject only for this variant: existing composed GLSL stays byte-identical.
             // Apply the HAIR_CMASK tint after P90 * base.g^2, before the control term.
