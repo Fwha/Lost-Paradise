@@ -1137,7 +1137,7 @@ const Variant kVariants[] = {
       0x1610, 0x16a8, 0x16c0, 0x1d8}, 0, false}, // compare: 2 px of target 1, colour within 1/255 (~1,500 draws)
     {"s_o1d[eye][aref].fxo", "s_o1d[eye][aref].fxo", "#define EYE\n#define EYE_NO_ZT\n",
      kVsEyeO1d, kPsEyeO1d,
-     {0, 0, 0x184, 0, 0xd7c, 0xd84, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0xcb4, true,
+     {0, 0, 0x184, 0, 0xd7c, 0xd84, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0xcb4, false, // compare: 0 px (~550 draws)
      nullptr, {}, true},
     // Two samples: conditional screen shadow and reflection cube; compare copies only.
     {"s_a1[ref][eye].fxo", "s_a1[ref][eye].fxo",
