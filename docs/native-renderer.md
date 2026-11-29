@@ -526,3 +526,16 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - Draws whose image 0 is not 2D (T# word 3 type != 9) are now declined, roughly a third of them. The rest match
   within 1/255 over ~2,800 draws, and the role is drawn by default. A normal run was clean.
 - The texture-read order (the hair's problem) was checked too and is the same as the game's here.
+
+### Long tail: blob shadows, two hair variants, two-texture skin
+
+- Post role 16, `fx_simple_shadow` (the blob shadows under people and small objects): a decal box
+  drawn as a triangle strip with one side culled, so the pipeline takes the draw's cull mode.
+  Compare: within 1/255 on a few pixels (~1,500 draws). `LPN_POST_SIMPLE_SHADOW=0` turns it off.
+- Character role 11, `sm_b1dzt[hair] +2` (the cmask hair shader without the tint, AO from the
+  control map's blue): within 6/255 on a few hundred pixels (~650 draws).
+- Character role 12, `sm_p1ht[ha][of][dedit][cm]` (the offset hair shader with the cmask tint):
+  1 pixel at 1/255 (~160 draws).
+- Character role 13, `sm_o1dztt[skin] +1` with `s_o1dztt[skin] +4` (a second normal map blended
+  in, eight vertex material values): compare copies only; its second target differs on ~45 px.
+- Suffixed names (`... +2`) in the character variants match exactly.
