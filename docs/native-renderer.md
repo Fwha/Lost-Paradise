@@ -537,5 +537,10 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - Character role 12, `sm_p1ht[ha][of][dedit][cm]` (the offset hair shader with the cmask tint):
   1 pixel at 1/255 (~160 draws).
 - Character role 13, `sm_o1dztt[skin] +1` with `s_o1dztt[skin] +4` (a second normal map blended
-  in, eight vertex material values): compare copies only; its second target differs on ~45 px.
+  in, eight vertex material values): colour within 1/255, edge-mask target 1-5 px per 10 s.
+- The translated pixel shaders carry no `precise` (the driver may fuse multiply-adds) and export
+  through `packHalf2x16`. The character pass's helpers were `precise` with a round-to-zero export,
+  which flipped threshold tests in the edge mask. Roles 1, 2 and 13 now follow the translated
+  policy: role 2's mask target went from ~26,000 differing px per 10 s to ~40.
+  `LPN_CHARACTER_CONTRACT=0` puts roles 1 and 2 back as they were.
 - Suffixed names (`... +2`) in the character variants match exactly.
