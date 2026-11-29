@@ -544,3 +544,16 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
   policy: role 2's mask target went from ~26,000 differing px per 10 s to ~40.
   `LPN_CHARACTER_CONTRACT=0` puts roles 1 and 2 back as they were.
 - Suffixed names (`... +2`) in the character variants match exactly.
+
+### Long tail: AA copy, five stage materials, distortion particles
+
+- Post role 17, `ps_aa_filter_copy +5` (a full-screen copy in the glow and glare chain, with
+  the shared rect VS): 0 px (~4,300 draws). `LPN_POST_AA_COPY=0` turns it off.
+- Material roles 28-32, the `r_b1d +17` family: `r_p1du`, `r_b1ds`, `r_o1du +1`, `r_p1d[ag]`,
+  `r_p1d`, each within 1/255. Their alpha tests `demote` rather than `discard`, so the mask
+  samples after them keep defined derivatives; a compare run that had them `discard` lost the
+  device once.
+- `LPN_MATERIAL_OFF=29,31` leaves listed material roles to the translated renderer (bisecting).
+- Particle role 2, `ps_ptc_rbf` with `vs_ptc_bill_mn_xx_x_x_k_x +5` / `_k_n +6` (a distortion
+  effect): compare copies only. It shows up in few effects and was never compared in play.
+  `LPN_PARTICLE_RBF=0` turns it off.
