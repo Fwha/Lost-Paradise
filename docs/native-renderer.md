@@ -565,3 +565,11 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - Character roles 14 `s_o1d[eye][aref]` (0 px) and 15 `s_a1[ref][eye]` (an alpha-blended eye
   with a cube reflection; within 1/255). Role 15's source edits first landed in the HAIR arm,
   whose text has the same anchors, leaving its target-1 alpha wrong by up to 184/255.
+
+### Long tail: shadow-map blur, dither
+
+- Post role 18 `ps_shadowmap_blur` (seven samples of the character shadow target): 0 px.
+  `LPN_POST_SHADOWMAP_BLUR=0` turns it off.
+- Post role 19 `ps_diffuse_dither_a_4x4` with an unnamed VS, matched by its code
+  (`Draw::vsCodeMatches`): within 1/255. Draws with another blend or strip shape stay translated.
+  `LPN_POST_DITHER=0` turns it off.

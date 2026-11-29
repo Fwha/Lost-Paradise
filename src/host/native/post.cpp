@@ -19,8 +19,8 @@ namespace host::native {
 namespace {
 
 enum Role { kDown2 = 1, kDown4, kLumi, kBlur, kCompose, kSsao, kTemporal, kSsaoBlur, kUpsample,
-            kHandDraw2, kHandDrawFinalize, kToonEdgeFxaa, kHaze, kShadow, kStarGlare, kSimpleShadow, kAaCopy };
-static_assert(kAaCopy<48); // renderer.cpp's kCompareRoles.
+            kHandDraw2, kHandDrawFinalize, kToonEdgeFxaa, kHaze, kShadow, kStarGlare, kSimpleShadow, kAaCopy, kShadowmapBlur, kDither };
+static_assert(kDither<48); // renderer.cpp's kCompareRoles.
 struct Variant {
     const char* ps;
     const char* vs;
@@ -54,6 +54,8 @@ constexpr Variant kRoles[] = {
      {0x58, 0x60, 0x68, 0x9c, 0xa4, 0xbc, 0x108, 0x110}},
     {"fx_simple_shadow.fxo", "fx_simple_shadow.fxo", {0x48, 0x60, 0x80}},
     {"ps_aa_filter_copy.pso +5", "fx_depth_to_shadow_unuse_map.fxo +8", {0x24}},
+    {"ps_shadowmap_blur.pso", "vs_shadowmap_blur.vso", {0x50, 0x58, 0x60, 0x78, 0x12c, 0x134, 0x190}},
+    {"ps_diffuse_dither_a_4x4.pso", nullptr, {}},
 };
 
 // All 49 MIMG instructions in hand_draw_2 read s[0:7], s[8:11].
@@ -1655,6 +1657,421 @@ void main() {
 }
 )";
 
+// Shadow-map blur keeps all seven implicit-LOD samples and the translated export packing.
+constexpr const char* kShadowmapBlurVs = R"(
+layout(set=0, binding=0, std430) readonly buffer V0 { uint w[]; } v0;
+layout(set=0, binding=1, std430) readonly buffer V1 { uint w[]; } v1;
+layout(location=0) out vec4 a0;
+layout(location=1) out vec4 a1;
+layout(location=2) out vec4 a2;
+layout(location=3) out vec4 a3;
+vec4 fetch(int slot) {
+    uvec4 f=p.fetch[slot];
+    uint index=uint(gl_VertexIndex);
+    vec4 r=vec4(0.0,0.0,0.0,1.0);
+    uint base=f.x+index*f.y;
+    for (uint j=0u;j<f.z;++j)
+        r[j]=uintBitsToFloat(slot==0?v0.w[base+j]:v1.w[base+j]);
+    vec4 result;
+    for (uint j=0u;j<4u;++j) {
+        uint s=(f.w>>(3u*j))&7u;
+        result[j]=s>=4u?r[s-4u]:(s==1u?1.0:0.0);
+    }
+    return result;
+}
+void main() {
+    vec4 pos=fetch(0);
+    vec2 uv=fetch(1).xy;
+    gl_Position=vec4(mac(c[0].xy,pos.xy,c[0].zw),pos.zw);
+    if (p.flags.x!=0u) gl_Position.z=(gl_Position.z+gl_Position.w)*0.5;
+    // vs-53c3b1400: every offset operation is precise in the translation.
+    precise vec4 q[6];
+    precise vec2 offset=c[1].zw+uv;
+    precise vec2 plus3=c[1].xy*3.0+uv;
+    precise vec2 plus4=4.0*c[1].xy+uv;
+    precise vec2 plus2=2.0*c[1].xy+uv;
+    precise vec2 plus1=c[1].xy+uv;
+    precise vec2 minus1=uv-c[1].xy;
+    precise vec2 minus3=c[1].xy*(-3.0)+uv;
+    precise vec2 minus2=-2.0*c[1].xy+uv;
+    precise vec2 minus5=c[1].xy*(-5.0)+uv;
+    precise vec2 plus5=c[1].xy*5.0+uv;
+    precise vec2 minus4=-4.0*c[1].xy+uv;
+    q[5]=vec4(plus5,offset);
+    q[4]=vec4(plus3,plus4);
+    q[3]=vec4(plus1,plus2);
+    q[2]=vec4(minus1,uv);
+    q[1]=vec4(minus3,minus2);
+    q[0]=vec4(minus5,minus4);
+    uvec4 exports=floatBitsToUint(c[2]);
+    a0=q[exports.x]; a1=q[exports.y]; a2=q[exports.z]; a3=q[exports.w];
+}
+)";
+
+constexpr const char* kShadowmapBlurFs = R"(#version 450
+layout(push_constant) uniform P {
+    uvec4 fetch[2];
+    ivec4 swizzle;
+    uvec4 flags;
+} p;
+layout(set=0, binding=2, std430) readonly buffer Constants { vec4 c[]; };
+layout(set=0, binding=3) uniform sampler2D tex[7];
+layout(location=0) in vec4 a0;
+layout(location=1) in vec4 a1;
+layout(location=2) in vec4 a2;
+layout(location=3) in vec4 a3;
+layout(location=0) out vec4 outColour;
+void main() {
+    float v0=0.0,v1=0.0,v2=0.0,v3=0.0,v4=0.0,v5=0.0,v6=0.0;
+    float v7=0.0,v8=0.0,v9=0.0,v10=0.0,v11=0.0,v12=0.0,v13=0.0;
+    float v14=0.0,v15=0.0,v16=0.0,v17=0.0,v18=0.0,v19=0.0,v20=0.0;
+    float v21=0.0,v22=0.0,v23=0.0,v24=0.0,v25=0.0,v26=0.0,v27=0.0;
+    v6 = a0[2];
+    v7 = a0[3];
+    v2 = a1[2];
+    v3 = a1[3];
+    v8 = a1[0];
+    v9 = a1[1];
+    { vec4 t_ = texture(tex[0],vec2(v2,v3)*c[32].xy);
+        v2 = t_[0];
+        v3 = t_[1];
+        v4 = t_[2];
+        v5 = t_[3];
+    }
+    { vec4 t_ = texture(tex[1],vec2(v6,v7)*c[33].xy);
+        v18 = t_[0];
+        v19 = t_[1];
+        v20 = t_[2];
+        v21 = t_[3];
+    }
+    { vec4 t_ = texture(tex[2],vec2(v8,v9)*c[34].xy);
+        v14 = t_[0];
+        v15 = t_[1];
+        v16 = t_[2];
+        v17 = t_[3];
+    }
+    v6 = a2[0];
+    v7 = a2[1];
+    { vec4 t_ = texture(tex[3],vec2(v6,v7)*c[35].xy);
+        v10 = t_[0];
+        v11 = t_[1];
+        v12 = t_[2];
+        v13 = t_[3];
+    }
+    v6 = a2[2];
+    v7 = a2[3];
+    v24 = a0[0];
+    v25 = a0[1];
+    v22 = a3[0];
+    v23 = a3[1];
+    v1 = v4 - v16;
+    v1 = clamp(96.0 * abs(v1), 0.0, 1.0);
+    v0 = v4 - v20;
+    v26 = clamp(96.0 * abs(v0), 0.0, 1.0);
+    v0 = v2 - v18;
+    v18 = v26 * v0 + v18;
+    v0 = c[4].x * v3;
+    v27 = c[4].x * v2;
+    v20 = c[4].x * v5;
+    v27 = c[4].z * v18 + v27;
+    v18 = v3 - v19;
+    v18 = v18 * v26 + v19;
+    v19 = v3 - v15;
+    v15 = v1 * v19 + v15;
+    v19 = v5 - v21;
+    v21 = v26 * v19 + v21;
+    v19 = v2 - v14;
+    v14 = v1 * v19 + v14;
+    v18 = c[4].z * v18 + v0;
+    v20 = c[4].z * v21 + v20;
+    v27 = c[4].y * v14 + v27;
+    v14 = v5 - v17;
+    v17 = v1 * v14 + v17;
+    v18 = c[4].y * v15 + v18;
+    v20 = c[4].y * v17 + v20;
+    { vec4 t_ = texture(tex[4],vec2(v6,v7)*c[36].xy);
+        v6 = t_[0];
+        v7 = t_[1];
+        v8 = t_[2];
+        v9 = t_[3];
+    }
+    { vec4 t_ = texture(tex[5],vec2(v24,v25)*c[37].xy);
+        v14 = t_[0];
+        v15 = t_[1];
+        v16 = t_[2];
+        v17 = t_[3];
+    }
+    v0 = v4 - v8;
+    v8 = v4 - v12;
+    v8 = clamp(96.0 * abs(v8), 0.0, 1.0);
+    v12 = v2 - v10;
+    v10 = v8 * v12 + v10;
+    v0 = clamp(96.0 * abs(v0), 0.0, 1.0);
+    v19 = v2 - v6;
+    v6 = v0 * v19 + v6;
+    v27 = c[4].y * v10 + v27;
+    v10 = v3 - v11;
+    v10 = v10 * v8 + v11;
+    v18 = c[4].y * v10 + v18;
+    v10 = v5 - v13;
+    v13 = v8 * v10 + v13;
+    v8 = v3 - v15;
+    v20 = c[4].y * v13 + v20;
+    { vec4 t_ = texture(tex[6],vec2(v22,v23)*c[38].xy);
+        v10 = t_[0];
+        v11 = t_[1];
+        v12 = t_[2];
+        v13 = t_[3];
+    }
+    v27 = c[4].z * v6 + v27;
+    v6 = v3 - v7;
+    v6 = v6 * v0 + v7;
+    v7 = v5 - v9;
+    v9 = v0 * v7 + v9;
+    v7 = v4 - v16;
+    v18 = c[4].z * v6 + v18;
+    v20 = c[4].z * v9 + v20;
+    v9 = clamp(96.0 * abs(v7), 0.0, 1.0);
+    v7 = v2 - v14;
+    v7 = v7 * v9 + v14;
+    v14 = v5 - v17;
+    v15 = v9 * v8 + v15;
+    v17 = v9 * v14 + v17;
+    v12 = v4 - v12;
+    v12 = clamp(96.0 * abs(v12), 0.0, 1.0);
+    v2 = v2 - v10;
+    v3 = v3 - v11;
+    v5 = v5 - v13;
+    v10 = v12 * v2 + v10;
+    v11 = v12 * v3 + v11;
+    v13 = v12 * v5 + v13;
+    v2 = v7 + v10;
+    v3 = v15 + v11;
+    v5 = v17 + v13;
+    v27 = c[4].w * v2 + v27;
+    v18 = c[4].w * v3 + v18;
+    v20 = c[4].w * v5 + v20;
+    vec4 packed=vec4(unpackHalf2x16(packHalf2x16(vec2(v27,v18))),
+                     unpackHalf2x16(packHalf2x16(vec2(v4,v20))));
+    outColour=vec4(packed[p.swizzle.x],packed[p.swizzle.y],
+                   packed[p.swizzle.z],packed[p.swizzle.w]);
+}
+)";
+
+// Unnamed vs-53c2a1100 and ps-53c418800. Keep the PS's translated
+// register operations, gl_FragCoord dither and packHalf2x16 exports.
+constexpr const char* kDitherVs = R"(
+layout(set=0,binding=0,std430) readonly buffer DitherVertex { uint w[]; } hv[3];
+layout(location=0) out vec4 a0;
+layout(location=1) out vec4 a1;
+layout(location=2) out vec4 a2;
+uint ditherWord(int slot,uint i) {
+    if (slot==0) return hv[0].w[i];
+    if (slot==1) return hv[1].w[i];
+    return hv[2].w[i];
+}
+float ditherDecode(uint raw,uint bits,uint nfmt) {
+    if (nfmt==7u) return unpackHalf2x16(raw).x;
+    if (nfmt==0u) return float(raw)/float((1u<<bits)-1u);
+    return max(float(bitfieldExtract(int(raw),0,int(bits)))/
+               float((1u<<(bits-1u))-1u),-1.0);
+}
+vec4 ditherFetch(int slot) {
+    uvec4 f=floatBitsToUint(c[20+slot]);
+    uvec4 control=floatBitsToUint(c[23+slot]);
+    uint index=control.y==0u?uint(gl_VertexIndex):uint(gl_InstanceIndex);
+    if (index>=f.w) return vec4(0.0);
+    uint base=f.x+index*f.y, dfmt=f.z&15u, nfmt=(f.z>>4u)&7u;
+    vec4 r=vec4(0.0,0.0,0.0,1.0);
+    if (dfmt==4u || dfmt==11u || dfmt==13u || dfmt==14u) {
+        uint n=dfmt==4u?1u:dfmt==11u?2u:dfmt==13u?3u:4u;
+        for (uint j=0u;j<n;++j) r[j]=uintBitsToFloat(ditherWord(slot,base+j));
+    } else {
+        bool halfWidth=dfmt==2u || dfmt==5u || dfmt==12u;
+        uint bits=halfWidth?16u:8u;
+        uint n=(dfmt==1u || dfmt==2u)?1u:(dfmt==3u || dfmt==5u)?2u:4u;
+        for (uint j=0u;j<n;++j) {
+            uint raw=(ditherWord(slot,base+(j*bits)/32u)>>((j*bits)%32u))&((1u<<bits)-1u);
+            r[j]=ditherDecode(raw,bits,nfmt);
+        }
+    }
+    if (control.x==0u) return r; // implicit identity selection, as decodeFormat()
+    vec4 result;
+    for (uint j=0u;j<4u;++j) {
+        uint s=(control.x>>(3u*j))&7u;
+        result[j]=s>=4u?r[s-4u]:(s==1u?1.0:0.0);
+    }
+    return result;
+}
+void main() {
+    vec4 pos=ditherFetch(0);
+    // VS 0xc loads the transform; both MACs are precise in the translated VS.
+    gl_Position=vec4(mac(c[0].xy,pos.xy,c[0].zw),pos.zw);
+    if (p.flags.x!=0u) gl_Position.z=mul(gl_Position.z+gl_Position.w,0.5);
+    a0=ditherFetch(1);
+}
+)";
+
+constexpr const char* kDitherFs = R"(#version 450
+layout(push_constant) uniform P {
+    uvec4 fetch[2];
+    ivec4 swizzle;
+    uvec4 flags;
+} p;
+layout(set=0,binding=2,std430) readonly buffer Constants { uvec4 c[]; };
+layout(location=0) in vec4 a0;
+layout(location=0) out vec4 oC0;
+float F(uint x) { return uintBitsToFloat(x); }
+uint U(float x) { return floatBitsToUint(x); }
+uint sat(float x, bool c) { return U(c ? clamp(x, 0.0, 1.0) : x); }
+void main() {
+uint exec_hi = 0u;
+uint exec_lo = 0u;
+uint s0 = 0u;
+uint s1 = 0u;
+uint s10 = 0u;
+uint s11 = 0u;
+uint s12 = 0u;
+uint s13 = 0u;
+uint s2 = 0u;
+uint s3 = 0u;
+uint s4 = 0u;
+uint s5 = 0u;
+uint s6 = 0u;
+uint s7 = 0u;
+uint s9 = 0u;
+uint v0 = 0u;
+uint v1 = 0u;
+uint v10 = 0u;
+uint v11 = 0u;
+uint v12 = 0u;
+uint v13 = 0u;
+uint v2 = 0u;
+uint v3 = 0u;
+uint v4 = 0u;
+uint v5 = 0u;
+uint v6 = 0u;
+uint v7 = 0u;
+uint v8 = 0u;
+uint v9 = 0u;
+uint vcc_hi = 0u;
+uint vcc_lo = 0u;
+bool scc = false;
+uint pc = 0x00000000u;
+
+exec_lo = 1u;
+v2 = U(gl_FragCoord.x);
+v3 = U(gl_FragCoord.y);
+{
+pc = 0x00000000u;
+}
+if (pc == 0x00000000u) {
+vcc_hi = 0x0000004cu;
+if ((exec_lo & 1u) != 0u) v4 = sat(float(bitfieldExtract(int(4u), 0, 4)) * 0.0625, false);
+if ((exec_lo & 1u) != 0u) v2 = sat(F(v4) * F(v2) + F(0xbe000000u), false);
+if ((exec_lo & 1u) != 0u) v2 = sat((fract(F(v2))) * 4.0, false);
+if ((exec_lo & 1u) != 0u) v2 = uint(int(clamp(F(v2), -2147483648.0, 2147483520.0)));
+if ((exec_lo & 1u) != 0u) v3 = sat(F(v4) * F(v3) + F(0xbe000000u), false);
+s9 = c[4].x;
+s4 = ((exec_lo & 1u) != 0u && (int(1u) == int(v2))) ? 1u : 0u; s5 = 0u;
+s6 = ((exec_lo & 1u) != 0u && (int(2u) == int(v2))) ? 1u : 0u; s7 = 0u;
+if ((exec_lo & 1u) != 0u) v7 = sat((fract(F(v3))) * 4.0, false);
+s10 = ((exec_lo & 1u) != 0u && (int(0u) == int(v2))) ? 1u : 0u; s11 = 0u;
+if ((exec_lo & 1u) != 0u) v4 = (0x3a008081u);
+if ((exec_lo & 1u) != 0u) v3 = (0x3b008081u);
+if ((exec_lo & 1u) != 0u) v5 = (0x3a808081u);
+if ((exec_lo & 1u) != 0u) v6 = (0x3b40c0c1u);
+if ((exec_lo & 1u) != 0u) v3 = (s4 & 1u) != 0u ? v3 : 0u;
+if ((exec_lo & 1u) != 0u) v4 = (s6 & 1u) != 0u ? v4 : 0u;
+s12 = ((exec_lo & 1u) != 0u && (int(3u) == int(v2))) ? 1u : 0u; s13 = 0u;
+if ((exec_lo & 1u) != 0u) v2 = uint(int(clamp(F(v7), -2147483648.0, 2147483520.0)));
+if ((exec_lo & 1u) != 0u) v7 = (s10 & 1u) != 0u ? v6 : 0u;
+if ((exec_lo & 1u) != 0u) v10 = (s4 & 1u) != 0u ? v5 : 0u;
+if ((exec_lo & 1u) != 0u) v5 = (0x3b20a0a1u);
+vcc_lo = s9 & 0x00800000u;
+scc = vcc_lo != 0u;
+if ((exec_lo & 1u) != 0u) v9 = (0x3b60e0e1u);
+if ((exec_lo & 1u) != 0u) v6 = (0x3b30b0b1u);
+if ((exec_lo & 1u) != 0u) v8 = (0x3a40c0c1u);
+if ((exec_lo & 1u) != 0u) v4 = sat(F(v3) + F(v4), false);
+if ((exec_lo & 1u) != 0u) v5 = (s12 & 1u) != 0u ? v5 : 0u;
+vcc_lo = ((exec_lo & 1u) != 0u && (int(0u) == int(v2))) ? 1u : 0u; vcc_hi = 0u;
+if ((exec_lo & 1u) != 0u) v7 = sat(F(v7) + F(v10), false);
+if ((exec_lo & 1u) != 0u) v9 = (s6 & 1u) != 0u ? v9 : 0u;
+if ((exec_lo & 1u) != 0u) v10 = (s10 & 1u) != 0u ? v8 : 0u;
+if ((exec_lo & 1u) != 0u) v12 = (s4 & 1u) != 0u ? v6 : 0u;
+if ((exec_lo & 1u) != 0u) v13 = (0x3ac0c0c1u);
+if ((exec_lo & 1u) != 0u) v11 = (0x39808081u);
+if ((exec_lo & 1u) != 0u) v8 = (0x3b70f0f1u);
+if ((exec_lo & 1u) != 0u) v6 = (0x3ae0e0e1u);
+if ((exec_lo & 1u) != 0u) v4 = sat(F(v4) + F(v5), false);
+if ((exec_lo & 1u) != 0u) v5 = (vcc_lo & 1u) != 0u ? 0x3f800000u : 0u;
+if ((exec_lo & 1u) != 0u) v3 = U(a0[3]);
+if ((exec_lo & 1u) != 0u) v7 = sat(F(v7) + F(v9), false);
+if ((exec_lo & 1u) != 0u) v9 = (s12 & 1u) != 0u ? v13 : 0u;
+vcc_lo = ((exec_lo & 1u) != 0u && (int(1u) == int(v2))) ? 1u : 0u; vcc_hi = 0u;
+if ((exec_lo & 1u) != 0u) v10 = sat(F(v10) + F(v12), false);
+if ((exec_lo & 1u) != 0u) v11 = (s6 & 1u) != 0u ? v11 : 0u;
+if ((exec_lo & 1u) != 0u) v8 = (s10 & 1u) != 0u ? v8 : 0u;
+if ((exec_lo & 1u) != 0u) v12 = (s4 & 1u) != 0u ? v6 : 0u;
+if ((exec_lo & 1u) != 0u) v13 = (0x3b109091u);
+if ((exec_lo & 1u) != 0u) v6 = (0x3b50d0d1u);
+if ((exec_lo & 1u) != 0u) v8 = sat(F(v8) + F(v12), false);
+if ((exec_lo & 1u) != 0u) v3 = sat(F(v4) * F(v5) + F(v3), false);
+if ((exec_lo & 1u) != 0u) v4 = sat(F(v7) + F(v9), false);
+if ((exec_lo & 1u) != 0u) v5 = (vcc_lo & 1u) != 0u ? 0x3f800000u : 0u;
+if ((exec_lo & 1u) != 0u) v7 = sat(F(v10) + F(v11), false);
+if ((exec_lo & 1u) != 0u) v9 = (s12 & 1u) != 0u ? v13 : 0u;
+vcc_lo = ((exec_lo & 1u) != 0u && (int(2u) == int(v2))) ? 1u : 0u; vcc_hi = 0u;
+if ((exec_lo & 1u) != 0u) v10 = (s6 & 1u) != 0u ? v6 : 0u;
+if ((exec_lo & 1u) != 0u) v6 = (0x3aa0a0a1u);
+if ((exec_lo & 1u) != 0u) v11 = sat(F(v5) * F(v4) + F(v3), false);
+if ((exec_lo & 1u) != 0u) v4 = sat(F(v7) + F(v9), false);
+if ((exec_lo & 1u) != 0u) v5 = (vcc_lo & 1u) != 0u ? 0x3f800000u : 0u;
+if ((exec_lo & 1u) != 0u) v7 = sat(F(v8) + F(v10), false);
+if ((exec_lo & 1u) != 0u) v6 = (s12 & 1u) != 0u ? v6 : 0u;
+vcc_lo = ((exec_lo & 1u) != 0u && (int(3u) == int(v2))) ? 1u : 0u; vcc_hi = 0u;
+if ((exec_lo & 1u) != 0u) v11 = sat(F(v4) * F(v5) + F(v11), false);
+if ((exec_lo & 1u) != 0u) v5 = sat(F(v7) + F(v6), false);
+if ((exec_lo & 1u) != 0u) v6 = (vcc_lo & 1u) != 0u ? 0x3f800000u : 0u;
+{ uint lo_ = exec_lo; uint hi_ = exec_hi; vcc_lo = lo_; vcc_hi = hi_; }
+if ((exec_lo & 1u) != 0u) v2 = U(a0[0]);
+if ((exec_lo & 1u) != 0u) v3 = U(a0[1]);
+if ((exec_lo & 1u) != 0u) v0 = U(a0[2]);
+if ((exec_lo & 1u) != 0u) v11 = sat(F(v5) * F(v6) + F(v11), false);
+pc = (!scc) ? 0x00000230u : 0x000001f0u;
+}
+if (pc == 0x000001f0u) {
+s0 = c[5].x;
+s1 = c[5].y;
+s2 = c[5].z;
+s3 = c[5].w;
+if ((exec_lo & 1u) != 0u) v6 = (s0);
+if ((exec_lo & 1u) != 0u) v5 = (s1);
+if ((exec_lo & 1u) != 0u) v7 = (s2);
+if ((exec_lo & 1u) != 0u) v1 = (s3);
+if ((exec_lo & 1u) != 0u) v6 = sat(F(s3) * F(v2) + F(v6), false);
+if ((exec_lo & 1u) != 0u) v5 = sat(F(s3) * F(v3) + F(v5), false);
+if ((exec_lo & 1u) != 0u) v7 = sat(F(s3) * F(v0) + F(v7), false);
+if ((exec_lo & 1u) != 0u) v2 = sat((-F(s0)) * F(v1) + F(v6), false);
+if ((exec_lo & 1u) != 0u) v3 = sat((-F(s1)) * F(v1) + F(v5), false);
+if ((exec_lo & 1u) != 0u) v0 = sat((-F(s2)) * F(v1) + F(v7), false);
+if ((exec_lo & 1u) != 0u) v11 = sat(F(s3) * F(v11), false);
+pc = 0x00000230u;
+}
+if (pc == 0x00000230u) {
+if ((exec_lo & 1u) != 0u) v1 = packHalf2x16(vec2(F(v2), F(v3)));
+if ((exec_lo & 1u) != 0u) v0 = packHalf2x16(vec2(F(v0), F(v11)));
+{ uint lo_ = vcc_lo; uint hi_ = vcc_hi; exec_lo = lo_; exec_hi = hi_; }
+if ((exec_lo & 1u) == 0u) discard;
+vec4 packed = vec4(unpackHalf2x16(v1), unpackHalf2x16(v0));
+oC0 = vec4(packed[p.swizzle.x], packed[p.swizzle.y], packed[p.swizzle.z], packed[p.swizzle.w]);
+return;
+return;
+}
+}
+)";
+
 bool named(const std::string& name,const char* wanted) {
     if (name==wanted) return true;
     const std::string prefix=std::string(wanted)+" +";
@@ -1677,6 +2094,8 @@ public:
             const char* e=std::getenv("LPN_POST_SIMPLE_SHADOW");
             return !e || *e!='0';
         }();
+        if (ps==kRoles[kDither].ps) return kDither;
+        if (ps==kRoles[kShadowmapBlur].ps) return kShadowmapBlur;
         if (ps==kRoles[kAaCopy].ps) return kAaCopy;
         if (ps==kRoles[kSimpleShadow].ps) return simpleShadow ? kSimpleShadow : 0;
         if (ps==kRoles[kStarGlare].ps) return kStarGlare;
@@ -1686,11 +2105,33 @@ public:
         return 0;
     }
     bool draw(int role,const Draw& d,Gpu& gpu) override {
+        if (role==kDither) return drawDither(d,gpu);
         if (role==kSimpleShadow) return drawSimpleShadow(d,gpu);
         if (role==kHaze) return drawHaze(d,gpu);
         // The outline chain matched in Fwha's compare run: finalize and the edge FXAA at 0 px, the
         // outline pass within 1/255 (~4% of pixels a step off). Drawn by default.
-        if (role<kDown2 || (role>kStarGlare && role!=kAaCopy)) return false;
+        if (role<kDown2 || (role>kStarGlare && role!=kAaCopy && role!=kShadowmapBlur)) return false;
+        if (role==kShadowmapBlur) {
+            // compare: 0 px (~1,100 draws)
+            static const bool on=[] {
+                const char* e=std::getenv("LPN_POST_SHADOWMAP_BLUR");
+                return !e || *e!='0';
+            }();
+            if (!on) return decline(role,"off (LPN_POST_SHADOWMAP_BLUR=0)");
+            if (d.colorCount!=1 || d.color[0].format!=VK_FORMAT_R8G8B8A8_UNORM ||
+                d.color[0].comps!=4 || d.color[0].swap!=1 || d.writeMask!=0xf ||
+                d.blend || d.blendState[0].blendEnable)
+                return decline(role,"unexpected shadow-map blur colour target or blend state");
+            // Bound scene depth is inert with DB_DEPTH_CONTROL 0x770.
+            const auto& z=d.depthStencil;
+            if (d.depthTest || d.depthWrite || d.stencil || z.depthTestEnable ||
+                z.depthWriteEnable || z.stencilTestEnable || z.depthBoundsTestEnable)
+                return decline(role,"unexpected shadow-map blur depth/stencil state");
+            if (d.textures.size()!=7) return decline(role,"unexpected shadow-map blur MIMG count");
+            for (uint32_t ctl:d.psInputCntl)
+                if ((ctl&0x3f)>5 || (ctl&0x400))
+                    return decline(role,"unsupported shadow-map blur interpolator");
+        }
         if (role==kAaCopy) {
             // compare: 0 px (~4,300 draws)
             static const bool on=[] {
@@ -1798,7 +2239,7 @@ public:
             // These claimed PSs accept the unnamed vs_fullscreen_53c2a1600.
             if (d.vsName && !d.vsName->empty() && *d.vsName!="?")
                 return decline(role,"another vertex shader");
-        } else if (!d.vsName || ((role==kAaCopy || role==kStarGlare || role==kShadow || role==kLumi || role==kSsao || role==kHandDraw2) ?
+        } else if (!d.vsName || ((role==kShadowmapBlur || role==kAaCopy || role==kStarGlare || role==kShadow || role==kLumi || role==kSsao || role==kHandDraw2) ?
                    *d.vsName!=kRoles[role].vs : !named(*d.vsName,kRoles[role].vs)))
             return decline(role,"another vertex shader");
         if (d.colorCount!=1 || !d.color[0].view || d.color[0].format==VK_FORMAT_UNDEFINED ||
@@ -1844,9 +2285,11 @@ public:
             if (slots[v.slot]) return decline(role,"duplicate fetch slot");
             slots[v.slot]=&v;
         }
-        const int fetches=(role==kAaCopy || role==kStarGlare || role==kShadow)?2:(role==kHandDraw2 || role==kHandDrawFinalize)?2:(role>=kSsaoBlur?1:2);
+        const int fetches=(role==kShadowmapBlur || role==kAaCopy || role==kStarGlare || role==kShadow)?2:(role==kHandDraw2 || role==kHandDrawFinalize)?2:(role>=kSsaoBlur?1:2);
         for (int i=0;i<fetches;++i) {
             const VertexBuffer* v=slots[i];
+            if (role==kShadowmapBlur && (!v || v->stride!=20))
+                return decline(role,"unexpected shadow-map blur vertex stride");
             // Capture-5 uses float3 position with DST_SEL_W=1 and float2 UV.
             if (!v || !v->data.buffer || v->nfmt!=7 || v->indexVgpr ||
                 v->components<(i?2u:4u) || v->components>4 ||
@@ -1880,10 +2323,14 @@ public:
             std::memcpy(reinterpret_cast<unsigned char*>(constants.data())+at*16,words,n*4);
             return true;
         };
-        const uint32_t positionPc=role==kStarGlare?0xc:role==kShadow?0x14:role==kHandDrawFinalize?0xc:role==kTemporal?0x14:(role==kLumi || role>=kSsao?0x10:0xc);
+        const uint32_t positionPc=role==kShadowmapBlur?0x10:role==kStarGlare?0xc:role==kShadow?0x14:role==kHandDrawFinalize?0xc:role==kTemporal?0x14:(role==kLumi || role>=kSsao?0x10:0xc);
         if (!load(true,positionPc,4,0)) return decline(role,"missing VS position scalar load");
         uint32_t wantedTextures=0;
-        if (role==kAaCopy) {
+        if (role==kShadowmapBlur) {
+            if (!load(true,0xc,4,1) || !load(false,0x14,4,4))
+                return decline(role,"missing shadow-map blur scalar load");
+            for (int i=0;i<4;++i) constants[2][i]=d.psInputCntl[i]&0x3f;
+        } else if (role==kAaCopy) {
             wantedTextures=1; // Only the shared VS position load; no PS scalar loads.
         } else if (role==kStarGlare) {
             // VS 0x10: streak step. PS 0xc/0xe4: eight RGBA tap weights.
@@ -1964,6 +2411,7 @@ public:
 
         std::array<VkDescriptorImageInfo,18> images{};
         uint32_t n=0;
+        const Texture* blurSource=nullptr;
         for (uint32_t pc:kRoles[role].samples) {
             if (!pc || (wantedTextures && n==wantedTextures)) break;
             const Texture* t=nullptr;
@@ -1976,6 +2424,13 @@ public:
             if (role==kShadow) {
                 if (n==0 ? t->address!=d.depth.address : t->width!=t->height)
                     return decline(role,"unexpected shadow texture dimensions or scene depth");
+            }
+            if (role==kShadowmapBlur) {
+                if (!t->width || !t->height ||
+                    (blurSource && (t->address!=blurSource->address || t->view!=blurSource->view ||
+                                    t->width!=blurSource->width || t->height!=blurSource->height)))
+                    return decline(role,"shadow-map blur samples do not share one source");
+                blurSource=t;
             }
             images[n]={t->sampler,t->view,VK_IMAGE_LAYOUT_GENERAL};
             std::memcpy(constants[32+n].data(),t->scale,sizeof t->scale);
@@ -2046,6 +2501,135 @@ public:
     std::string lastDrawInfo() const override { return info_; }
 
 private:
+    bool drawDither(const Draw& d,Gpu& gpu) {
+        constexpr int role=kDither;
+        // compare: within 1/255 (~500 draws)
+        static const bool on=[] {
+            const char* e=std::getenv("LPN_POST_DITHER");
+            return !e || *e!='0';
+        }();
+        if (!on) return decline(role,"off (LPN_POST_DITHER=0)");
+        // "?" is not an identity: require all 11 instructions through s_endpgm.
+        static constexpr uint32_t code[]={
+            0xbeeb03ff,0x0000000c,0xbe802100,0xc2800580,0xbf8c007f,
+            0x7e020202,0x7e000203,0x3e020800,0x3e000a01,0xf80008cf,
+            0x07060001,0xf800020f,0x0b0a0908,0xbf810000,
+        };
+        if ((d.vsName && *d.vsName!="?") || !d.vsCodeMatches || !d.vsCodeMatches(code))
+            return decline(role,"another dither vertex shader");
+        if ((d.psInputCntl[0]&0x43f)!=0)
+            return decline(role,"unexpected dither interpolant");
+        if (d.colorCount!=1 || !d.color[0].view ||
+            d.color[0].format!=VK_FORMAT_R8G8B8A8_UNORM || d.color[0].comps!=4 ||
+            d.color[0].swap!=1 || !d.color[0].width || !d.color[0].height ||
+            (d.writeMask&~0xfu) || !(d.writeMask&0xfu))
+            return decline(role,"unexpected dither colour target or write mask");
+        // CB_BLEND 0x65040504: source alpha / one-minus-source-alpha for RGBA.
+        const auto& b=d.blendState[0];
+        if (!d.blend || !b.blendEnable || b.srcColorBlendFactor!=VK_BLEND_FACTOR_SRC_ALPHA ||
+            b.dstColorBlendFactor!=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || b.colorBlendOp!=VK_BLEND_OP_ADD ||
+            b.srcAlphaBlendFactor!=VK_BLEND_FACTOR_SRC_ALPHA ||
+            b.dstAlphaBlendFactor!=VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || b.alphaBlendOp!=VK_BLEND_OP_ADD)
+            return decline(role,"unexpected dither blending");
+        const auto& z=d.depthStencil;
+        if (d.depthTest || d.depthWrite || d.stencil || z.depthTestEnable ||
+            z.depthWriteEnable || z.stencilTestEnable || z.depthBoundsTestEnable)
+            return decline(role,"unexpected dither depth/stencil state");
+        if (d.pixelPositions || d.depthBias || d.cull!=VK_CULL_MODE_NONE)
+            return decline(role,"pixel positions, polygon offset or culling");
+        if (d.primitive!=6 || d.indexed || d.count!=76 || d.instances!=1)
+            return decline(role,"unsupported dither triangle strip");
+        if (!d.textures.empty() || !d.vsTextures.empty())
+            return decline(role,"unexpected dither textures");
+        if (d.scissor[2]<0 || d.scissor[3]<0 || !(d.vkViewport.width>0) || d.vkViewport.height==0)
+            return decline(role,"invalid viewport or scissor");
+        if (gpu.maxPushConstants()<sizeof(Push)) return decline(role,"push constant limit");
+
+        Constants constants{};
+        Push push{};
+        push.clipZHalf=d.clipZHalf;
+        swizzle(d.color[0],push.swizzle);
+        std::array<VkDescriptorBufferInfo,5> buffers{};
+        const VertexBuffer* slots[2]{};
+        for (const VertexBuffer& v:d.vertex) {
+            if (!v.components && v.slot>=0) continue;
+            if (v.slot<0 || v.slot>1 || slots[v.slot])
+                return decline(role,"unexpected or duplicate dither fetch");
+            slots[v.slot]=&v;
+        }
+        for (uint32_t i=0;i<2;++i) {
+            const VertexBuffer* v=slots[i];
+            if (!v || !v->data.buffer || v->components!=4 || v->indexVgpr ||
+                v->stride!=24 || v->records<d.count)
+                return decline(role,"unsupported dither fetch");
+            uint32_t bytes=0;
+            bool wide=false,half=false;
+            switch (v->dfmt) {
+            case 1: bytes=1; break;
+            case 2: bytes=2; half=true; break;
+            case 3: bytes=2; break;
+            case 4: bytes=4; wide=true; break;
+            case 5: bytes=4; half=true; break;
+            case 10: bytes=4; break;
+            case 11: bytes=8; wide=true; break;
+            case 12: bytes=8; half=true; break;
+            case 13: bytes=12; wide=true; break;
+            case 14: bytes=16; wide=true; break;
+            default: return decline(role,"unsupported dither fetch format");
+            }
+            if (wide ? v->nfmt!=7 : !(v->nfmt==0 || v->nfmt==1 || (half && v->nfmt==7)))
+                return decline(role,"unsupported dither fetch number format");
+            for (uint32_t j=0;j<4;++j) {
+                const uint32_t sel=(v->dstSel>>(3*j))&7;
+                if (sel==2 || sel==3) return decline(role,"reserved fetch selection");
+            }
+            const uint64_t first=uint64_t(v->data.byteOffset)+v->offset;
+            const uint64_t end=first+uint64_t(d.count-1)*v->stride+((bytes+3u)&~3u);
+            if (first%4 || end>uint64_t(UINT32_MAX)*4 || !v->data.range ||
+                v->data.range==VK_WHOLE_SIZE || end>v->data.range)
+                return decline(role,"dither fetch outside buffer or unaligned");
+            constants[20+i]={uint32_t(first/4),v->stride/4,v->dfmt|(v->nfmt<<4),v->records};
+            constants[23+i]={v->dstSel,0,0,0};
+            buffers[i]={v->data.buffer,v->data.offset,v->data.range};
+        }
+        buffers[2]=buffers[3]=buffers[0]; // unused fetch and binding 1 remain valid
+        auto load=[&](bool vs,uint32_t pc,uint32_t n,int at) {
+            const auto& fn=vs?d.vsLoad:d.load;
+            return fn && fn(pc,constants[at].data(),n);
+        };
+        if (!load(true,0xc,4,0) || !load(false,0x28,1,4) ||
+            ((constants[4][0]&0x800000u) && !load(false,0x1f0,4,5)))
+            return decline(role,"missing dither scalar load");
+        const VkPipeline pipe=pipeline(gpu,role,d,0);
+        if (!pipe) return decline(role,"dither pipeline creation failed");
+        Buffer cb;
+        if (!gpu.upload(constants.data(),sizeof constants,cb) || cb.byteOffset)
+            return decline(role,"dither constant upload failed or nonzero byte offset");
+        buffers[4]={cb.buffer,cb.offset,cb.range};
+        if (kCompare) info_="dither; 76 strip vertices; unnamed VS code matched";
+        const VkRect2D sc{{d.scissor[0],d.scissor[1]},{uint32_t(d.scissor[2]),uint32_t(d.scissor[3])}};
+        gpu.beginRendering(d.color,1,d.depth,d.hasStencil);
+        gpu.record([pipe,layout=layouts_[role],push,buffers,count=d.count,
+                    vp=d.vkViewport,sc,bc=std::to_array(d.blendConstants),
+                    pushSet=gpu.pushDescriptorSet()](VkCommandBuffer cmd) {
+            VkWriteDescriptorSet w[3]{};
+            for (uint32_t i=0;i<3;++i) {
+                w[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                w[i].dstBinding=i; w[i].descriptorCount=i==0?3:1;
+                w[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[i].pBufferInfo=&buffers[i==0?0:i+2];
+            }
+            vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,pipe);
+            vkCmdSetBlendConstants(cmd,bc.data());
+            vkCmdSetViewport(cmd,0,1,&vp);
+            vkCmdSetScissor(cmd,0,1,&sc);
+            pushSet(cmd,VK_PIPELINE_BIND_POINT_GRAPHICS,layout,0,3,w);
+            vkCmdPushConstants(cmd,layout,kStages,0,sizeof push,&push);
+            vkCmdDraw(cmd,count,1,0,0);
+        });
+        return true;
+    }
+
     bool drawSimpleShadow(const Draw& d,Gpu& gpu) {
         constexpr int role=kSimpleShadow;
         // Unverified ports must never record a draw into the frame.
@@ -2401,7 +2985,7 @@ private:
             VkDescriptorSetLayoutBinding bindings[5]{};
             for (uint32_t i=0;i<3;++i)
                 bindings[i]={i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,i==2?kStages:VkShaderStageFlags(VK_SHADER_STAGE_VERTEX_BIT),nullptr};
-            if (role==kSimpleShadow) bindings[0].descriptorCount=3;
+            if (role==kSimpleShadow || role==kDither) bindings[0].descriptorCount=3;
             // Luminance can toggle its second sample between draws; keep one compatible layout.
             bindings[3]={3,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,role==kLumi?2u:textures,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
             VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -2410,7 +2994,7 @@ private:
                 bindings[3].descriptorCount=1;
                 bindings[4]={4,VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,16,VK_SHADER_STAGE_FRAGMENT_BIT,nullptr};
             }
-            dl.bindingCount=role==kShadow?5:4; dl.pBindings=bindings;
+            dl.bindingCount=role==kDither?3:role==kShadow?5:4; dl.pBindings=bindings;
             if (vkCreateDescriptorSetLayout(gpu.device(),&dl,nullptr,&sets_[role])!=VK_SUCCESS) return out;
             const VkPushConstantRange range{kStages,0,sizeof(Push)};
             VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -2422,16 +3006,16 @@ private:
                                  "\n#define TEXTURES "+std::to_string(textures)+"\n";
         // Reuse the luminance role's exact fx_depth_to_shadow_unuse_map +8 VS and kGs rect path.
         const std::string vsHeader=role==kAaCopy?std::string(kHeader)+"\n#define ROLE 3\n":header;
-        const VkShaderModule vs=gpu.shader(vsHeader+(role==kAaCopy?kVs:role==kSimpleShadow?kSimpleShadowVs:role==kStarGlare?kStarGlareVs:role==kShadow?kShadowVs:role>=kHandDraw2?kOutlineVs:kVs),Gpu::Stage::Vertex);
+        const VkShaderModule vs=gpu.shader(vsHeader+(role==kDither?kDitherVs:role==kShadowmapBlur?kShadowmapBlurVs:role==kAaCopy?kVs:role==kSimpleShadow?kSimpleShadowVs:role==kStarGlare?kStarGlareVs:role==kShadow?kShadowVs:role>=kHandDraw2?kOutlineVs:kVs),Gpu::Stage::Vertex);
         std::string fsHeader=header;
         if (role==kSsao)
             fsHeader.insert(fsHeader.find('\n')+1,
                 "#extension GL_KHR_shader_subgroup_basic : require\n"
                 "#extension GL_KHR_shader_subgroup_quad : require\n");
-        const VkShaderModule fs=gpu.shader(role==kAaCopy?std::string(kAaCopyFs):fsHeader+(role==kSimpleShadow?kSimpleShadowFs:role==kStarGlare?kStarGlareFs:role==kShadow?kShadowFs:role>=kHandDraw2?kOutlineFs:role>=kSsao?kSsaoFs:kFs),Gpu::Stage::Fragment);
-        const VkShaderModule gs=role==kSimpleShadow?VK_NULL_HANDLE:
-            gpu.shader(role==kStarGlare?kStarGlareGs:kGs,Gpu::Stage::Geometry);
-        if (!vs || !fs || (role!=kSimpleShadow && !gs)) return out;
+        const VkShaderModule fs=gpu.shader(role==kDither?std::string(kDitherFs):role==kShadowmapBlur?std::string(kShadowmapBlurFs):role==kAaCopy?std::string(kAaCopyFs):fsHeader+(role==kSimpleShadow?kSimpleShadowFs:role==kStarGlare?kStarGlareFs:role==kShadow?kShadowFs:role>=kHandDraw2?kOutlineFs:role>=kSsao?kSsaoFs:kFs),Gpu::Stage::Fragment);
+        const VkShaderModule gs=(role==kSimpleShadow || role==kDither)?VK_NULL_HANDLE:
+            gpu.shader((role==kShadowmapBlur || role==kStarGlare)?kStarGlareGs:kGs,Gpu::Stage::Geometry);
+        if (!vs || !fs || (role!=kSimpleShadow && role!=kDither && !gs)) return out;
         VkPipelineShaderStageCreateInfo stages[3]{
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_VERTEX_BIT,vs,"main",nullptr},
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_FRAGMENT_BIT,fs,"main",nullptr},
@@ -2439,7 +3023,7 @@ private:
         };
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        ia.topology=role==kSimpleShadow?VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        ia.topology=(role==kSimpleShadow || role==kDither)?VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
         vp.viewportCount=vp.scissorCount=1;
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -2466,7 +3050,7 @@ private:
             if (d.hasStencil) rendering.stencilAttachmentFormat=d.depth.format;
         }
         VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        pi.pNext=&rendering; pi.stageCount=role==kSimpleShadow?2:3; pi.pStages=stages;
+        pi.pNext=&rendering; pi.stageCount=(role==kSimpleShadow || role==kDither)?2:3; pi.pStages=stages;
         pi.pVertexInputState=&vi; pi.pInputAssemblyState=&ia; pi.pViewportState=&vp;
         pi.pRasterizationState=&rs; pi.pMultisampleState=&ms; pi.pDepthStencilState=&ds;
         pi.pColorBlendState=&cb; pi.pDynamicState=&dy; pi.layout=layouts_[role];
@@ -2562,12 +3146,12 @@ private:
     using PipelineKey=std::tuple<int,int,uint32_t,uint32_t,uint64_t,int,bool,
                                  VkBool32,VkBool32,int,VkBool32,int,uint64_t>;
     std::map<PipelineKey,VkPipeline> pipes_;
-    VkDescriptorSetLayout sets_[kAaCopy+1]{};
-    VkPipelineLayout layouts_[kAaCopy+1]{};
+    VkDescriptorSetLayout sets_[kDither+1]{};
+    VkPipelineLayout layouts_[kDither+1]{};
     std::map<PipelineKey,VkPipeline> hazePipes_;
     VkDescriptorSetLayout hazeSets_[2]{};
     VkPipelineLayout hazeLayouts_[2]{};
-    std::set<std::string> declined_[kAaCopy+1];
+    std::set<std::string> declined_[kDither+1];
     static inline const bool kCompare=std::getenv("LPN_NATIVE_COMPARE")!=nullptr;
     static inline thread_local std::string info_;
 };

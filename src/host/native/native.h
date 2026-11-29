@@ -69,6 +69,8 @@ struct VertexBuffer {
 // One of the game's draws that a native pass claimed.
 struct Draw {
     uint32_t psInputCntl[4] = {}; // SPI_PS_INPUT_CNTL_0..3: which VS export each PS input reads, or its default
+    // Match entry-point instructions through s_endpgm for shaders without archive names.
+    std::function<bool(std::span<const uint32_t>)> vsCodeMatches;
     const std::string* vsName = nullptr;
     const std::string* psName = nullptr;
     Target color[8];

@@ -5553,6 +5553,11 @@ void main() {
         nd.psData = a.ps.data.data(), nd.psSize = a.ps.data.size();
         nd.vsOffset = offsets(a.vs, *a.vsLoads), nd.psOffset = offsets(a.ps, *a.psLoads);
         nd.vsLoad = loads(a.vs, *a.vsLoads);
+        nd.vsCodeMatches = [entry=a.vs.launch.entry](std::span<const uint32_t> words) {
+            std::vector<uint32_t> actual(words.size());
+            return !words.empty() && readGuest(entry,actual.data(),words.size_bytes()) &&
+                   std::equal(words.begin(),words.end(),actual.begin());
+        };
         if (a.vsm && a.vsm->gameName) nd.vsName = a.vsm->gameName;
         else nd.vsName = &native::shaderNameAt(a.vs.launch.entry, &readGuest);
         nd.instances = std::max(r.numInstances, 1u);
