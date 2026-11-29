@@ -2037,8 +2037,8 @@ private:
         if (!d.depth.view || d.depthTest || d.depthWrite || d.stencil || z.depthTestEnable ||
             z.depthWriteEnable || z.stencilTestEnable || z.depthBoundsTestEnable)
             return decline(role,"unexpected simple-shadow depth/stencil state");
-        if (d.pixelPositions || d.depthBias || d.cull!=VK_CULL_MODE_NONE ||
-            d.primitive!=6 || d.indexed || d.count<3 || d.instances!=1)
+        if (d.pixelPositions || d.depthBias) return decline(role,"simple shadow with pixel positions or polygon offset");
+        if (d.primitive!=6 || d.indexed || d.count<3 || d.instances!=1)
             return decline(role,"unsupported simple-shadow triangle strip");
         if (d.scissor[2]<0 || d.scissor[3]<0 || !(d.vkViewport.width>0) || d.vkViewport.height==0)
             return decline(role,"invalid viewport or scissor");
@@ -2355,7 +2355,8 @@ private:
             }
         const auto key=std::make_tuple(role,int(format),mask,textures,blendKey,
             int(d.depth.view?d.depth.format:VK_FORMAT_UNDEFINED),bool(d.hasStencil),
-            z.depthTestEnable,z.depthWriteEnable,int(z.depthCompareOp),z.depthBoundsTestEnable,int(d.frontFace),stencilKey);
+            z.depthTestEnable,z.depthWriteEnable,int(z.depthCompareOp),z.depthBoundsTestEnable,int(d.frontFace),stencilKey|
+            (role==kSimpleShadow?uint64_t(d.cull)<<44:0)); // the simple shadow's cull too
         if (auto it=pipes_.find(key);it!=pipes_.end()) return it->second;
         VkPipeline& out=pipes_[key];
         if (!layouts_[role]) {
@@ -2403,6 +2404,7 @@ private:
         vp.viewportCount=vp.scissorCount=1;
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
         rs.polygonMode=VK_POLYGON_MODE_FILL; rs.frontFace=d.frontFace; rs.lineWidth=1;
+        if (role==kSimpleShadow) rs.cullMode=d.cull; // the decal box: one side culled
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         ms.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
         VkPipelineDepthStencilStateCreateInfo ds=z;
