@@ -19,8 +19,8 @@ namespace host::native {
 namespace {
 
 enum Role { kDown2 = 1, kDown4, kLumi, kBlur, kCompose, kSsao, kTemporal, kSsaoBlur, kUpsample,
-            kHandDraw2, kHandDrawFinalize, kToonEdgeFxaa, kHaze, kShadow, kStarGlare, kSimpleShadow };
-static_assert(kSimpleShadow<48); // renderer.cpp's kCompareRoles.
+            kHandDraw2, kHandDrawFinalize, kToonEdgeFxaa, kHaze, kShadow, kStarGlare, kSimpleShadow, kAaCopy };
+static_assert(kAaCopy<48); // renderer.cpp's kCompareRoles.
 struct Variant {
     const char* ps;
     const char* vs;
@@ -53,6 +53,7 @@ constexpr Variant kRoles[] = {
     {"fx_star_glare.fxo", "fx_star_glare.fxo",
      {0x58, 0x60, 0x68, 0x9c, 0xa4, 0xbc, 0x108, 0x110}},
     {"fx_simple_shadow.fxo", "fx_simple_shadow.fxo", {0x48, 0x60, 0x80}},
+    {"ps_aa_filter_copy.pso +5", "fx_depth_to_shadow_unuse_map.fxo +8", {0x24}},
 };
 
 // All 49 MIMG instructions in hand_draw_2 read s[0:7], s[8:11].
@@ -1634,6 +1635,26 @@ void main() {
 }
 )";
 
+// Both captured AA-copy programs (0x53c2a4600 and 0x53c3d0600) are identical.
+// The translation uses packHalf2x16 for v_cvt_pkrtz_f16_f32, without precise.
+constexpr const char* kAaCopyFs = R"(#version 450
+layout(push_constant) uniform P {
+    uvec4 fetch[2];
+    ivec4 swizzle;
+    uvec4 flags;
+} p;
+layout(set=0, binding=2, std430) readonly buffer Constants { vec4 c[]; };
+layout(set=0, binding=3) uniform sampler2D tex[1];
+layout(location=0) in vec4 a0;
+layout(location=0) out vec4 outColour;
+void main() {
+    // image_sample 0x24, dmask 0xf: implicit LOD, including helper invocations.
+    vec4 v=texture(tex[0],a0.xy*c[32].xy);
+    v=vec4(unpackHalf2x16(packHalf2x16(v.xy)),unpackHalf2x16(packHalf2x16(v.zw)));
+    outColour=vec4(v[p.swizzle.x],v[p.swizzle.y],v[p.swizzle.z],v[p.swizzle.w]);
+}
+)";
+
 bool named(const std::string& name,const char* wanted) {
     if (name==wanted) return true;
     const std::string prefix=std::string(wanted)+" +";
@@ -1656,6 +1677,7 @@ public:
             const char* e=std::getenv("LPN_POST_SIMPLE_SHADOW");
             return !e || *e!='0';
         }();
+        if (ps==kRoles[kAaCopy].ps) return kAaCopy;
         if (ps==kRoles[kSimpleShadow].ps) return simpleShadow ? kSimpleShadow : 0;
         if (ps==kRoles[kStarGlare].ps) return kStarGlare;
         if (ps==kRoles[kShadow].ps) return kShadow;
@@ -1668,7 +1690,21 @@ public:
         if (role==kHaze) return drawHaze(d,gpu);
         // The outline chain matched in Fwha's compare run: finalize and the edge FXAA at 0 px, the
         // outline pass within 1/255 (~4% of pixels a step off). Drawn by default.
-        if (role<kDown2 || role>kStarGlare) return false;
+        if (role<kDown2 || (role>kStarGlare && role!=kAaCopy)) return false;
+        if (role==kAaCopy) {
+            // compare: 0 px (~4,300 draws)
+            static const bool on=[] {
+                const char* e=std::getenv("LPN_POST_AA_COPY");
+                return !e || *e!='0';
+            }();
+            if (!on) return decline(role,"off (LPN_POST_AA_COPY=0)");
+            // A bound depth buffer is fine: DB_DEPTH_CONTROL 0x770 does not test or write it.
+            const auto& z=d.depthStencil;
+            if (d.depthTest || d.depthWrite || d.stencil || z.depthTestEnable ||
+                z.depthWriteEnable || z.stencilTestEnable || z.depthBoundsTestEnable)
+                return decline(role,"unexpected AA-copy depth/stencil state");
+            if (d.textures.size()!=1) return decline(role,"unexpected AA-copy MIMG count");
+        }
         if (role==kStarGlare) {
             // Compare: 0 px (30 draws). Drawn by default; LPN_POST_GLARE=0 leaves it to the translated renderer.
             static const bool glare = [] { const char* e = std::getenv("LPN_POST_GLARE"); return !e || *e != '0'; }();
@@ -1762,7 +1798,7 @@ public:
             // These claimed PSs accept the unnamed vs_fullscreen_53c2a1600.
             if (d.vsName && !d.vsName->empty() && *d.vsName!="?")
                 return decline(role,"another vertex shader");
-        } else if (!d.vsName || ((role==kStarGlare || role==kShadow || role==kLumi || role==kSsao || role==kHandDraw2) ?
+        } else if (!d.vsName || ((role==kAaCopy || role==kStarGlare || role==kShadow || role==kLumi || role==kSsao || role==kHandDraw2) ?
                    *d.vsName!=kRoles[role].vs : !named(*d.vsName,kRoles[role].vs)))
             return decline(role,"another vertex shader");
         if (d.colorCount!=1 || !d.color[0].view || d.color[0].format==VK_FORMAT_UNDEFINED ||
@@ -1808,7 +1844,7 @@ public:
             if (slots[v.slot]) return decline(role,"duplicate fetch slot");
             slots[v.slot]=&v;
         }
-        const int fetches=(role==kStarGlare || role==kShadow)?2:(role==kHandDraw2 || role==kHandDrawFinalize)?2:(role>=kSsaoBlur?1:2);
+        const int fetches=(role==kAaCopy || role==kStarGlare || role==kShadow)?2:(role==kHandDraw2 || role==kHandDrawFinalize)?2:(role>=kSsaoBlur?1:2);
         for (int i=0;i<fetches;++i) {
             const VertexBuffer* v=slots[i];
             // Capture-5 uses float3 position with DST_SEL_W=1 and float2 UV.
@@ -1847,7 +1883,9 @@ public:
         const uint32_t positionPc=role==kStarGlare?0xc:role==kShadow?0x14:role==kHandDrawFinalize?0xc:role==kTemporal?0x14:(role==kLumi || role>=kSsao?0x10:0xc);
         if (!load(true,positionPc,4,0)) return decline(role,"missing VS position scalar load");
         uint32_t wantedTextures=0;
-        if (role==kStarGlare) {
+        if (role==kAaCopy) {
+            wantedTextures=1; // Only the shared VS position load; no PS scalar loads.
+        } else if (role==kStarGlare) {
             // VS 0x10: streak step. PS 0xc/0xe4: eight RGBA tap weights.
             if (!load(true,0x10,2,1) || !load(false,0xc,16,4) || !load(false,0xe4,16,8))
                 return decline(role,"missing star-glare scalar load");
@@ -2382,13 +2420,15 @@ private:
         }
         const std::string header=std::string(kHeader)+"\n#define ROLE "+std::to_string(role)+
                                  "\n#define TEXTURES "+std::to_string(textures)+"\n";
-        const VkShaderModule vs=gpu.shader(header+(role==kSimpleShadow?kSimpleShadowVs:role==kStarGlare?kStarGlareVs:role==kShadow?kShadowVs:role>=kHandDraw2?kOutlineVs:kVs),Gpu::Stage::Vertex);
+        // Reuse the luminance role's exact fx_depth_to_shadow_unuse_map +8 VS and kGs rect path.
+        const std::string vsHeader=role==kAaCopy?std::string(kHeader)+"\n#define ROLE 3\n":header;
+        const VkShaderModule vs=gpu.shader(vsHeader+(role==kAaCopy?kVs:role==kSimpleShadow?kSimpleShadowVs:role==kStarGlare?kStarGlareVs:role==kShadow?kShadowVs:role>=kHandDraw2?kOutlineVs:kVs),Gpu::Stage::Vertex);
         std::string fsHeader=header;
         if (role==kSsao)
             fsHeader.insert(fsHeader.find('\n')+1,
                 "#extension GL_KHR_shader_subgroup_basic : require\n"
                 "#extension GL_KHR_shader_subgroup_quad : require\n");
-        const VkShaderModule fs=gpu.shader(fsHeader+(role==kSimpleShadow?kSimpleShadowFs:role==kStarGlare?kStarGlareFs:role==kShadow?kShadowFs:role>=kHandDraw2?kOutlineFs:role>=kSsao?kSsaoFs:kFs),Gpu::Stage::Fragment);
+        const VkShaderModule fs=gpu.shader(role==kAaCopy?std::string(kAaCopyFs):fsHeader+(role==kSimpleShadow?kSimpleShadowFs:role==kStarGlare?kStarGlareFs:role==kShadow?kShadowFs:role>=kHandDraw2?kOutlineFs:role>=kSsao?kSsaoFs:kFs),Gpu::Stage::Fragment);
         const VkShaderModule gs=role==kSimpleShadow?VK_NULL_HANDLE:
             gpu.shader(role==kStarGlare?kStarGlareGs:kGs,Gpu::Stage::Geometry);
         if (!vs || !fs || (role!=kSimpleShadow && !gs)) return out;
@@ -2522,12 +2562,12 @@ private:
     using PipelineKey=std::tuple<int,int,uint32_t,uint32_t,uint64_t,int,bool,
                                  VkBool32,VkBool32,int,VkBool32,int,uint64_t>;
     std::map<PipelineKey,VkPipeline> pipes_;
-    VkDescriptorSetLayout sets_[kSimpleShadow+1]{};
-    VkPipelineLayout layouts_[kSimpleShadow+1]{};
+    VkDescriptorSetLayout sets_[kAaCopy+1]{};
+    VkPipelineLayout layouts_[kAaCopy+1]{};
     std::map<PipelineKey,VkPipeline> hazePipes_;
     VkDescriptorSetLayout hazeSets_[2]{};
     VkPipelineLayout hazeLayouts_[2]{};
-    std::set<std::string> declined_[kSimpleShadow+1];
+    std::set<std::string> declined_[kAaCopy+1];
     static inline const bool kCompare=std::getenv("LPN_NATIVE_COMPARE")!=nullptr;
     static inline thread_local std::string info_;
 };
