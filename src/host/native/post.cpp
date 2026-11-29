@@ -19,8 +19,8 @@ namespace host::native {
 namespace {
 
 enum Role { kDown2 = 1, kDown4, kLumi, kBlur, kCompose, kSsao, kTemporal, kSsaoBlur, kUpsample,
-            kHandDraw2, kHandDrawFinalize, kToonEdgeFxaa, kHaze, kShadow, kStarGlare, kSimpleShadow, kAaCopy };
-static_assert(kAaCopy<48); // renderer.cpp's kCompareRoles.
+            kHandDraw2, kHandDrawFinalize, kToonEdgeFxaa, kHaze, kShadow, kStarGlare, kSimpleShadow, kAaCopy, kShadowmapBlur };
+static_assert(kShadowmapBlur<48); // renderer.cpp's kCompareRoles.
 struct Variant {
     const char* ps;
     const char* vs;
@@ -54,6 +54,7 @@ constexpr Variant kRoles[] = {
      {0x58, 0x60, 0x68, 0x9c, 0xa4, 0xbc, 0x108, 0x110}},
     {"fx_simple_shadow.fxo", "fx_simple_shadow.fxo", {0x48, 0x60, 0x80}},
     {"ps_aa_filter_copy.pso +5", "fx_depth_to_shadow_unuse_map.fxo +8", {0x24}},
+    {"ps_shadowmap_blur.pso", "vs_shadowmap_blur.vso", {0x50, 0x58, 0x60, 0x78, 0x12c, 0x134, 0x190}},
 };
 
 // All 49 MIMG instructions in hand_draw_2 read s[0:7], s[8:11].
@@ -1655,6 +1656,207 @@ void main() {
 }
 )";
 
+// Shadow-map blur keeps all seven implicit-LOD samples and the translated export packing.
+constexpr const char* kShadowmapBlurVs = R"(
+layout(set=0, binding=0, std430) readonly buffer V0 { uint w[]; } v0;
+layout(set=0, binding=1, std430) readonly buffer V1 { uint w[]; } v1;
+layout(location=0) out vec4 a0;
+layout(location=1) out vec4 a1;
+layout(location=2) out vec4 a2;
+layout(location=3) out vec4 a3;
+vec4 fetch(int slot) {
+    uvec4 f=p.fetch[slot];
+    uint index=uint(gl_VertexIndex);
+    vec4 r=vec4(0.0,0.0,0.0,1.0);
+    uint base=f.x+index*f.y;
+    for (uint j=0u;j<f.z;++j)
+        r[j]=uintBitsToFloat(slot==0?v0.w[base+j]:v1.w[base+j]);
+    vec4 result;
+    for (uint j=0u;j<4u;++j) {
+        uint s=(f.w>>(3u*j))&7u;
+        result[j]=s>=4u?r[s-4u]:(s==1u?1.0:0.0);
+    }
+    return result;
+}
+void main() {
+    vec4 pos=fetch(0);
+    vec2 uv=fetch(1).xy;
+    gl_Position=vec4(mac(c[0].xy,pos.xy,c[0].zw),pos.zw);
+    if (p.flags.x!=0u) gl_Position.z=(gl_Position.z+gl_Position.w)*0.5;
+    // vs-53c3b1400: every offset operation is precise in the translation.
+    precise vec4 q[6];
+    precise vec2 offset=c[1].zw+uv;
+    precise vec2 plus3=c[1].xy*3.0+uv;
+    precise vec2 plus4=4.0*c[1].xy+uv;
+    precise vec2 plus2=2.0*c[1].xy+uv;
+    precise vec2 plus1=c[1].xy+uv;
+    precise vec2 minus1=uv-c[1].xy;
+    precise vec2 minus3=c[1].xy*(-3.0)+uv;
+    precise vec2 minus2=-2.0*c[1].xy+uv;
+    precise vec2 minus5=c[1].xy*(-5.0)+uv;
+    precise vec2 plus5=c[1].xy*5.0+uv;
+    precise vec2 minus4=-4.0*c[1].xy+uv;
+    q[5]=vec4(plus5,offset);
+    q[4]=vec4(plus3,plus4);
+    q[3]=vec4(plus1,plus2);
+    q[2]=vec4(minus1,uv);
+    q[1]=vec4(minus3,minus2);
+    q[0]=vec4(minus5,minus4);
+    uvec4 exports=floatBitsToUint(c[2]);
+    a0=q[exports.x]; a1=q[exports.y]; a2=q[exports.z]; a3=q[exports.w];
+}
+)";
+
+constexpr const char* kShadowmapBlurFs = R"(#version 450
+layout(push_constant) uniform P {
+    uvec4 fetch[2];
+    ivec4 swizzle;
+    uvec4 flags;
+} p;
+layout(set=0, binding=2, std430) readonly buffer Constants { vec4 c[]; };
+layout(set=0, binding=3) uniform sampler2D tex[7];
+layout(location=0) in vec4 a0;
+layout(location=1) in vec4 a1;
+layout(location=2) in vec4 a2;
+layout(location=3) in vec4 a3;
+layout(location=0) out vec4 outColour;
+void main() {
+    float v0=0.0,v1=0.0,v2=0.0,v3=0.0,v4=0.0,v5=0.0,v6=0.0;
+    float v7=0.0,v8=0.0,v9=0.0,v10=0.0,v11=0.0,v12=0.0,v13=0.0;
+    float v14=0.0,v15=0.0,v16=0.0,v17=0.0,v18=0.0,v19=0.0,v20=0.0;
+    float v21=0.0,v22=0.0,v23=0.0,v24=0.0,v25=0.0,v26=0.0,v27=0.0;
+    v6 = a0[2];
+    v7 = a0[3];
+    v2 = a1[2];
+    v3 = a1[3];
+    v8 = a1[0];
+    v9 = a1[1];
+    { vec4 t_ = texture(tex[0],vec2(v2,v3)*c[32].xy);
+        v2 = t_[0];
+        v3 = t_[1];
+        v4 = t_[2];
+        v5 = t_[3];
+    }
+    { vec4 t_ = texture(tex[1],vec2(v6,v7)*c[33].xy);
+        v18 = t_[0];
+        v19 = t_[1];
+        v20 = t_[2];
+        v21 = t_[3];
+    }
+    { vec4 t_ = texture(tex[2],vec2(v8,v9)*c[34].xy);
+        v14 = t_[0];
+        v15 = t_[1];
+        v16 = t_[2];
+        v17 = t_[3];
+    }
+    v6 = a2[0];
+    v7 = a2[1];
+    { vec4 t_ = texture(tex[3],vec2(v6,v7)*c[35].xy);
+        v10 = t_[0];
+        v11 = t_[1];
+        v12 = t_[2];
+        v13 = t_[3];
+    }
+    v6 = a2[2];
+    v7 = a2[3];
+    v24 = a0[0];
+    v25 = a0[1];
+    v22 = a3[0];
+    v23 = a3[1];
+    v1 = v4 - v16;
+    v1 = clamp(96.0 * abs(v1), 0.0, 1.0);
+    v0 = v4 - v20;
+    v26 = clamp(96.0 * abs(v0), 0.0, 1.0);
+    v0 = v2 - v18;
+    v18 = v26 * v0 + v18;
+    v0 = c[4].x * v3;
+    v27 = c[4].x * v2;
+    v20 = c[4].x * v5;
+    v27 = c[4].z * v18 + v27;
+    v18 = v3 - v19;
+    v18 = v18 * v26 + v19;
+    v19 = v3 - v15;
+    v15 = v1 * v19 + v15;
+    v19 = v5 - v21;
+    v21 = v26 * v19 + v21;
+    v19 = v2 - v14;
+    v14 = v1 * v19 + v14;
+    v18 = c[4].z * v18 + v0;
+    v20 = c[4].z * v21 + v20;
+    v27 = c[4].y * v14 + v27;
+    v14 = v5 - v17;
+    v17 = v1 * v14 + v17;
+    v18 = c[4].y * v15 + v18;
+    v20 = c[4].y * v17 + v20;
+    { vec4 t_ = texture(tex[4],vec2(v6,v7)*c[36].xy);
+        v6 = t_[0];
+        v7 = t_[1];
+        v8 = t_[2];
+        v9 = t_[3];
+    }
+    { vec4 t_ = texture(tex[5],vec2(v24,v25)*c[37].xy);
+        v14 = t_[0];
+        v15 = t_[1];
+        v16 = t_[2];
+        v17 = t_[3];
+    }
+    v0 = v4 - v8;
+    v8 = v4 - v12;
+    v8 = clamp(96.0 * abs(v8), 0.0, 1.0);
+    v12 = v2 - v10;
+    v10 = v8 * v12 + v10;
+    v0 = clamp(96.0 * abs(v0), 0.0, 1.0);
+    v19 = v2 - v6;
+    v6 = v0 * v19 + v6;
+    v27 = c[4].y * v10 + v27;
+    v10 = v3 - v11;
+    v10 = v10 * v8 + v11;
+    v18 = c[4].y * v10 + v18;
+    v10 = v5 - v13;
+    v13 = v8 * v10 + v13;
+    v8 = v3 - v15;
+    v20 = c[4].y * v13 + v20;
+    { vec4 t_ = texture(tex[6],vec2(v22,v23)*c[38].xy);
+        v10 = t_[0];
+        v11 = t_[1];
+        v12 = t_[2];
+        v13 = t_[3];
+    }
+    v27 = c[4].z * v6 + v27;
+    v6 = v3 - v7;
+    v6 = v6 * v0 + v7;
+    v7 = v5 - v9;
+    v9 = v0 * v7 + v9;
+    v7 = v4 - v16;
+    v18 = c[4].z * v6 + v18;
+    v20 = c[4].z * v9 + v20;
+    v9 = clamp(96.0 * abs(v7), 0.0, 1.0);
+    v7 = v2 - v14;
+    v7 = v7 * v9 + v14;
+    v14 = v5 - v17;
+    v15 = v9 * v8 + v15;
+    v17 = v9 * v14 + v17;
+    v12 = v4 - v12;
+    v12 = clamp(96.0 * abs(v12), 0.0, 1.0);
+    v2 = v2 - v10;
+    v3 = v3 - v11;
+    v5 = v5 - v13;
+    v10 = v12 * v2 + v10;
+    v11 = v12 * v3 + v11;
+    v13 = v12 * v5 + v13;
+    v2 = v7 + v10;
+    v3 = v15 + v11;
+    v5 = v17 + v13;
+    v27 = c[4].w * v2 + v27;
+    v18 = c[4].w * v3 + v18;
+    v20 = c[4].w * v5 + v20;
+    vec4 packed=vec4(unpackHalf2x16(packHalf2x16(vec2(v27,v18))),
+                     unpackHalf2x16(packHalf2x16(vec2(v4,v20))));
+    outColour=vec4(packed[p.swizzle.x],packed[p.swizzle.y],
+                   packed[p.swizzle.z],packed[p.swizzle.w]);
+}
+)";
+
 bool named(const std::string& name,const char* wanted) {
     if (name==wanted) return true;
     const std::string prefix=std::string(wanted)+" +";
@@ -1677,6 +1879,7 @@ public:
             const char* e=std::getenv("LPN_POST_SIMPLE_SHADOW");
             return !e || *e!='0';
         }();
+        if (ps==kRoles[kShadowmapBlur].ps) return kShadowmapBlur;
         if (ps==kRoles[kAaCopy].ps) return kAaCopy;
         if (ps==kRoles[kSimpleShadow].ps) return simpleShadow ? kSimpleShadow : 0;
         if (ps==kRoles[kStarGlare].ps) return kStarGlare;
@@ -1690,7 +1893,28 @@ public:
         if (role==kHaze) return drawHaze(d,gpu);
         // The outline chain matched in Fwha's compare run: finalize and the edge FXAA at 0 px, the
         // outline pass within 1/255 (~4% of pixels a step off). Drawn by default.
-        if (role<kDown2 || (role>kStarGlare && role!=kAaCopy)) return false;
+        if (role<kDown2 || (role>kStarGlare && role!=kAaCopy && role!=kShadowmapBlur)) return false;
+        if (role==kShadowmapBlur) {
+            if (!d.compareCopy) return decline(role,"compare copies only");
+            static const bool on=[] {
+                const char* e=std::getenv("LPN_POST_SHADOWMAP_BLUR");
+                return !e || *e!='0';
+            }();
+            if (!on) return decline(role,"off (LPN_POST_SHADOWMAP_BLUR=0)");
+            if (d.colorCount!=1 || d.color[0].format!=VK_FORMAT_R8G8B8A8_UNORM ||
+                d.color[0].comps!=4 || d.color[0].swap!=1 || d.writeMask!=0xf ||
+                d.blend || d.blendState[0].blendEnable)
+                return decline(role,"unexpected shadow-map blur colour target or blend state");
+            // Bound scene depth is inert with DB_DEPTH_CONTROL 0x770.
+            const auto& z=d.depthStencil;
+            if (d.depthTest || d.depthWrite || d.stencil || z.depthTestEnable ||
+                z.depthWriteEnable || z.stencilTestEnable || z.depthBoundsTestEnable)
+                return decline(role,"unexpected shadow-map blur depth/stencil state");
+            if (d.textures.size()!=7) return decline(role,"unexpected shadow-map blur MIMG count");
+            for (uint32_t ctl:d.psInputCntl)
+                if ((ctl&0x3f)>5 || (ctl&0x400))
+                    return decline(role,"unsupported shadow-map blur interpolator");
+        }
         if (role==kAaCopy) {
             // compare: 0 px (~4,300 draws)
             static const bool on=[] {
@@ -1798,7 +2022,7 @@ public:
             // These claimed PSs accept the unnamed vs_fullscreen_53c2a1600.
             if (d.vsName && !d.vsName->empty() && *d.vsName!="?")
                 return decline(role,"another vertex shader");
-        } else if (!d.vsName || ((role==kAaCopy || role==kStarGlare || role==kShadow || role==kLumi || role==kSsao || role==kHandDraw2) ?
+        } else if (!d.vsName || ((role==kShadowmapBlur || role==kAaCopy || role==kStarGlare || role==kShadow || role==kLumi || role==kSsao || role==kHandDraw2) ?
                    *d.vsName!=kRoles[role].vs : !named(*d.vsName,kRoles[role].vs)))
             return decline(role,"another vertex shader");
         if (d.colorCount!=1 || !d.color[0].view || d.color[0].format==VK_FORMAT_UNDEFINED ||
@@ -1844,9 +2068,11 @@ public:
             if (slots[v.slot]) return decline(role,"duplicate fetch slot");
             slots[v.slot]=&v;
         }
-        const int fetches=(role==kAaCopy || role==kStarGlare || role==kShadow)?2:(role==kHandDraw2 || role==kHandDrawFinalize)?2:(role>=kSsaoBlur?1:2);
+        const int fetches=(role==kShadowmapBlur || role==kAaCopy || role==kStarGlare || role==kShadow)?2:(role==kHandDraw2 || role==kHandDrawFinalize)?2:(role>=kSsaoBlur?1:2);
         for (int i=0;i<fetches;++i) {
             const VertexBuffer* v=slots[i];
+            if (role==kShadowmapBlur && (!v || v->stride!=20))
+                return decline(role,"unexpected shadow-map blur vertex stride");
             // Capture-5 uses float3 position with DST_SEL_W=1 and float2 UV.
             if (!v || !v->data.buffer || v->nfmt!=7 || v->indexVgpr ||
                 v->components<(i?2u:4u) || v->components>4 ||
@@ -1880,10 +2106,14 @@ public:
             std::memcpy(reinterpret_cast<unsigned char*>(constants.data())+at*16,words,n*4);
             return true;
         };
-        const uint32_t positionPc=role==kStarGlare?0xc:role==kShadow?0x14:role==kHandDrawFinalize?0xc:role==kTemporal?0x14:(role==kLumi || role>=kSsao?0x10:0xc);
+        const uint32_t positionPc=role==kShadowmapBlur?0x10:role==kStarGlare?0xc:role==kShadow?0x14:role==kHandDrawFinalize?0xc:role==kTemporal?0x14:(role==kLumi || role>=kSsao?0x10:0xc);
         if (!load(true,positionPc,4,0)) return decline(role,"missing VS position scalar load");
         uint32_t wantedTextures=0;
-        if (role==kAaCopy) {
+        if (role==kShadowmapBlur) {
+            if (!load(true,0xc,4,1) || !load(false,0x14,4,4))
+                return decline(role,"missing shadow-map blur scalar load");
+            for (int i=0;i<4;++i) constants[2][i]=d.psInputCntl[i]&0x3f;
+        } else if (role==kAaCopy) {
             wantedTextures=1; // Only the shared VS position load; no PS scalar loads.
         } else if (role==kStarGlare) {
             // VS 0x10: streak step. PS 0xc/0xe4: eight RGBA tap weights.
@@ -1964,6 +2194,7 @@ public:
 
         std::array<VkDescriptorImageInfo,18> images{};
         uint32_t n=0;
+        const Texture* blurSource=nullptr;
         for (uint32_t pc:kRoles[role].samples) {
             if (!pc || (wantedTextures && n==wantedTextures)) break;
             const Texture* t=nullptr;
@@ -1976,6 +2207,13 @@ public:
             if (role==kShadow) {
                 if (n==0 ? t->address!=d.depth.address : t->width!=t->height)
                     return decline(role,"unexpected shadow texture dimensions or scene depth");
+            }
+            if (role==kShadowmapBlur) {
+                if (!t->width || !t->height ||
+                    (blurSource && (t->address!=blurSource->address || t->view!=blurSource->view ||
+                                    t->width!=blurSource->width || t->height!=blurSource->height)))
+                    return decline(role,"shadow-map blur samples do not share one source");
+                blurSource=t;
             }
             images[n]={t->sampler,t->view,VK_IMAGE_LAYOUT_GENERAL};
             std::memcpy(constants[32+n].data(),t->scale,sizeof t->scale);
@@ -2422,15 +2660,15 @@ private:
                                  "\n#define TEXTURES "+std::to_string(textures)+"\n";
         // Reuse the luminance role's exact fx_depth_to_shadow_unuse_map +8 VS and kGs rect path.
         const std::string vsHeader=role==kAaCopy?std::string(kHeader)+"\n#define ROLE 3\n":header;
-        const VkShaderModule vs=gpu.shader(vsHeader+(role==kAaCopy?kVs:role==kSimpleShadow?kSimpleShadowVs:role==kStarGlare?kStarGlareVs:role==kShadow?kShadowVs:role>=kHandDraw2?kOutlineVs:kVs),Gpu::Stage::Vertex);
+        const VkShaderModule vs=gpu.shader(vsHeader+(role==kShadowmapBlur?kShadowmapBlurVs:role==kAaCopy?kVs:role==kSimpleShadow?kSimpleShadowVs:role==kStarGlare?kStarGlareVs:role==kShadow?kShadowVs:role>=kHandDraw2?kOutlineVs:kVs),Gpu::Stage::Vertex);
         std::string fsHeader=header;
         if (role==kSsao)
             fsHeader.insert(fsHeader.find('\n')+1,
                 "#extension GL_KHR_shader_subgroup_basic : require\n"
                 "#extension GL_KHR_shader_subgroup_quad : require\n");
-        const VkShaderModule fs=gpu.shader(role==kAaCopy?std::string(kAaCopyFs):fsHeader+(role==kSimpleShadow?kSimpleShadowFs:role==kStarGlare?kStarGlareFs:role==kShadow?kShadowFs:role>=kHandDraw2?kOutlineFs:role>=kSsao?kSsaoFs:kFs),Gpu::Stage::Fragment);
+        const VkShaderModule fs=gpu.shader(role==kShadowmapBlur?std::string(kShadowmapBlurFs):role==kAaCopy?std::string(kAaCopyFs):fsHeader+(role==kSimpleShadow?kSimpleShadowFs:role==kStarGlare?kStarGlareFs:role==kShadow?kShadowFs:role>=kHandDraw2?kOutlineFs:role>=kSsao?kSsaoFs:kFs),Gpu::Stage::Fragment);
         const VkShaderModule gs=role==kSimpleShadow?VK_NULL_HANDLE:
-            gpu.shader(role==kStarGlare?kStarGlareGs:kGs,Gpu::Stage::Geometry);
+            gpu.shader((role==kShadowmapBlur || role==kStarGlare)?kStarGlareGs:kGs,Gpu::Stage::Geometry);
         if (!vs || !fs || (role!=kSimpleShadow && !gs)) return out;
         VkPipelineShaderStageCreateInfo stages[3]{
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,nullptr,0,VK_SHADER_STAGE_VERTEX_BIT,vs,"main",nullptr},
@@ -2562,12 +2800,12 @@ private:
     using PipelineKey=std::tuple<int,int,uint32_t,uint32_t,uint64_t,int,bool,
                                  VkBool32,VkBool32,int,VkBool32,int,uint64_t>;
     std::map<PipelineKey,VkPipeline> pipes_;
-    VkDescriptorSetLayout sets_[kAaCopy+1]{};
-    VkPipelineLayout layouts_[kAaCopy+1]{};
+    VkDescriptorSetLayout sets_[kShadowmapBlur+1]{};
+    VkPipelineLayout layouts_[kShadowmapBlur+1]{};
     std::map<PipelineKey,VkPipeline> hazePipes_;
     VkDescriptorSetLayout hazeSets_[2]{};
     VkPipelineLayout hazeLayouts_[2]{};
-    std::set<std::string> declined_[kAaCopy+1];
+    std::set<std::string> declined_[kShadowmapBlur+1];
     static inline const bool kCompare=std::getenv("LPN_NATIVE_COMPARE")!=nullptr;
     static inline thread_local std::string info_;
 };
