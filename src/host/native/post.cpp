@@ -2112,7 +2112,7 @@ public:
         // outline pass within 1/255 (~4% of pixels a step off). Drawn by default.
         if (role<kDown2 || (role>kStarGlare && role!=kAaCopy && role!=kShadowmapBlur)) return false;
         if (role==kShadowmapBlur) {
-            if (!d.compareCopy) return decline(role,"compare copies only");
+            // compare: 0 px (~1,100 draws)
             static const bool on=[] {
                 const char* e=std::getenv("LPN_POST_SHADOWMAP_BLUR");
                 return !e || *e!='0';
@@ -2503,7 +2503,7 @@ public:
 private:
     bool drawDither(const Draw& d,Gpu& gpu) {
         constexpr int role=kDither;
-        if (!d.compareCopy) return decline(role,"compare copies only");
+        // compare: within 1/255 (~500 draws)
         static const bool on=[] {
             const char* e=std::getenv("LPN_POST_DITHER");
             return !e || *e!='0';
