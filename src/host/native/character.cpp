@@ -3291,6 +3291,16 @@ R"(    vec4 m0 = fetch(5u), m1 = fetch(6u);
     blend = sat(mac(F(V10,28),m1.w,blend));
     p2 = vec4(uv,en.w,blend);)");
     } else {
+        // This translated PS permits contraction (unlike its VS). Preserve
+        // that policy through the normal blend and the thresholded edge mask.
+        // A split multiply/add can change which side of a mask gate wins.
+        for (size_t at; (at = source.find("precise ")) != std::string::npos;)
+            source.erase(at, 8);
+        // Match the translated export's packHalf2x16, including its rounding.
+        // Keep clamps at their instruction sites; do not saturate the export.
+        select(R"(    return vec4(halfRTZ(v.x),halfRTZ(v.y),halfRTZ(v.z),halfRTZ(v.w));)",
+R"(    return vec4(unpackHalf2x16(packHalf2x16(v.xy)),
+                unpackHalf2x16(packHalf2x16(v.zw)));)");
         select(R"(layout(set = 0, binding = 8) uniform sampler2D tex[15];)",
 R"(layout(set = 0, binding = 8) uniform sampler2D tex[16];)");
         select(R"(    vec2 encodedXY = at(0,uv).rg;        // 1c8 / 150)",
