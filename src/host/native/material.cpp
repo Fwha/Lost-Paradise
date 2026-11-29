@@ -1293,6 +1293,57 @@ constexpr Load kPsLoadsP1du[] = {
     {false, 0xe7c, 4, cBlend, 0},
     {false, 0xef0, 1, cPsFlags, 3},
 };
+// r_o1du.fxo +1: PS 0x53c5ad800, opaque sibling of r_p1du (VS index 5).
+constexpr Load kPsLoadsO1du[] = {
+    {false, 0x20, 1, cPsFlags, 0},
+    {false, 0x44, 2, cPsFlags, 1},
+    {false, 0xb8, 4, cShadowMap, 0},
+    {false, 0xec, 4, cShadowMap, 0},
+    {false, 0x124, 4, cTintBase, 0},
+    {false, 0x17c, 4, cTint, 0},
+    {false, 0x1e8, 4, cPointPos, 0},
+    {false, 0x250, 4, cPointColor, 0},
+    {false, 0x2a0, 4, cPointPos + 1, 0},
+    {false, 0x308, 4, cPointColor + 1, 0},
+    {false, 0x358, 4, cPointPos + 2, 0},
+    {false, 0x3c0, 4, cPointColor + 2, 0},
+    {false, 0x410, 4, cPointPos + 3, 0},
+    {false, 0x478, 4, cPointColor + 3, 0},
+    {false, 0x4e8, 4, cPsCamera, 0},
+    {false, 0x4ec, 8, cDir, 0},
+    {false, 0x4f0, 1, cMisc, 1},
+    {false, 0x4f4, 8, cMaterial, 0},
+    {false, 0x4f8, 8, cMul, 0},
+    {false, 0x4fc, 4, cExposure, 0},
+    {false, 0x500, 4, cAmbient, 0},
+    {false, 0x504, 2, cUvScale, 0},
+    {false, 0x58c, 8, cLight, 0},
+    {false, 0x67c, 4, cAmbientTint, 0},
+    {false, 0x6d0, 1, cMisc, 0},
+    {false, 0x9bc, 8, cDistFog, 0},
+    {false, 0xa30, 1, cMisc, 2},
+    {false, 0xa34, 1, cMisc, 3},
+    {false, 0xa38, 1, cMisc2, 2},
+    {false, 0xa3c, 1, cPsFlags, 0},
+    {false, 0xa40, 4, cOutScale, 0},
+    {false, 0xaa8, 2, cPsFlags, 1},
+    {false, 0xaac, 1, cMask0, 0},
+    {false, 0xab0, 4, cMask1, 0},
+    {false, 0xab4, 1, cMask0, 1},
+    {false, 0xab8, 1, cMask0, 2},
+    {false, 0xabc, 1, cMisc2, 3},
+    {false, 0xc00, 2, cMask2, 0},
+    {false, 0xc5c, 2, cMask2, 2},
+    {false, 0xc60, 1, cMask0, 3},
+    {false, 0xd30, 4, cMask3, 0},
+    {false, 0xd34, 2, cMask4, 0},
+    {false, 0xd38, 1, cMask4, 2},
+    {false, 0xdf4, 2, cMask5, 0},
+    {false, 0xdf8, 1, cMask4, 3},
+    {false, 0xe44, 1, cPsFlags, 0},
+    {false, 0xe60, 4, cBlend, 0},
+    {false, 0xed4, 1, cPsFlags, 3},
+};
 // r_b1ds: PS 0x53c532700, paired with r_b1d.fxo +17 (VS index 5).
 constexpr Load kPsLoadsB1ds[] = {
     {false, 0x20, 1, cPsFlags, 0},
@@ -1740,9 +1791,10 @@ const Variant kVariants[] = {
     {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kPsLoadsPlantAg, count(kPsLoadsPlantAg), {0, 0xd0, 0, 0x614, 0x584, 0, 0, 0x98c, 0x994, 0}, 10, 0}, // compare: within 1/255 (~170 draws)
     {"r_p1du.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define SPECULAR_GREEN\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1du, count(kPsLoadsP1du), {0, 0xa0, 0, 0x64c, 0x690, 0x6e0, 0, 0xae8, 0xaf0, 0}, 5, 0, false}, // compare: within 1/255 (~620 draws)
     {"r_b1ds.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define P1DU_MATERIAL\n#define B1DS_MATERIAL\n#define MODULATED_ALPHA_TEST\n#define RASTER_DEPTH_MASK\n#define BLEND_ALPHA_BOTH\n", kPsLoadsB1ds, count(kPsLoadsB1ds), {0, 0xa0, 0, 0x648, 0x68c, 0x75c, 0, 0, 0xae4, 0}, 5, 0, true},
+    {"r_o1du.fxo +1", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define SPECULAR_GREEN\n#define P1DU_MATERIAL\n", kPsLoadsO1du, count(kPsLoadsO1du), {0, 0xa0, 0, 0x64c, 0x690, 0x6e0, 0, 0xacc, 0xad4, 0}, 5, 0, true},
 };
 
-constexpr int kVariantCount = 29;
+constexpr int kVariantCount = 30;
 constexpr VertexShaderInfo kVertexShaders[11] = {
     {"r_b1dst_a(vr)2d.fxo", "", kVsLoads, count(kVsLoads), {3, 4, 4, 4, 2, 2, 4}, 7},
     {"r_b1dst.fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsSimple, count(kVsLoadsSimple), {3, 3, 4, 4, 2, 4, 0}, 6},
@@ -4195,7 +4247,8 @@ public:
         // An archive name, with " +N" when N other entries have the same code (shader_names.cpp).
         for (int i = 0; i < kVariantCount; ++i) {
             const std::string name = kVariants[i].ps;
-            if (psName == name || psName.rfind(name + " +", 0) == 0) return i + 1;
+            // An explicitly numbered alias must match exactly.
+            if (psName == name || (name.find(" +") == std::string::npos && psName.rfind(name + " +", 0) == 0)) return i + 1;
         }
         return 0;
     }
