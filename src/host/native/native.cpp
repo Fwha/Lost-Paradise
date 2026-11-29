@@ -1,5 +1,7 @@
 #include "host/native/native.h"
 
+#include <cstdlib>
+
 namespace host::native {
 
 Pass* aaPass();     // aa.cpp
@@ -21,6 +23,14 @@ constexpr size_t kPasses = 7;
 } // namespace
 
 std::span<Pass* const> passes() { return {all(), kPasses}; }
+
+bool upscaleAllowed() {
+    static const bool allowed = [] {
+        const char* e = std::getenv("LPN_NATIVE_UPSCALE");
+        return e && e[0] == '1' && e[1] == '\0';
+    }();
+    return allowed;
+}
 
 void swizzle(const Target& t, int32_t out[4]) {
     // As gcn/translator.cpp's export: by components (0 to 4) and COMP_SWAP.

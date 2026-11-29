@@ -4035,7 +4035,7 @@ public:
         const char* vsWanted = vsi.name;
         if (!d.vsName || (*d.vsName != vsWanted && d.vsName->rfind(std::string(vsWanted) + " +", 0) != 0))
             return decline(role, "another vertex shader");
-        if (d.upscaler) return decline(role, "an upscaler is on");
+        if (d.upscaler && !d.compareCopy && !upscaleAllowed()) return decline(role, "an upscaler is on");
         if (d.pixelPositions) return decline(role, "positions in pixels");
         if (d.depthBias) return decline(role, "a polygon offset");
         if (d.colorCount != 2 || !d.color[0].view || !d.color[1].view || !d.depth.view)

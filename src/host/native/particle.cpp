@@ -1037,7 +1037,7 @@ public:
         if (variant < 0) return decline("another vertex shader");
         const Variant& var = kVariants[variant];
 
-        if (d.upscaler) return decline("an upscaler is on");
+        if (d.upscaler && !d.compareCopy && !upscaleAllowed()) return decline("an upscaler is on");
         if (d.pixelPositions) return decline("positions in pixels");
         if (d.depthBias) return decline("a polygon offset");
         // Rectangle lists (17: three corners each) as the translated pipeline draws them: its

@@ -830,9 +830,8 @@ public:
         const char* vs = skin ? (alpha ? "vs_normal_skin_n_pt.vso" : "vs_normal_skin_n.vso") :
                                (alpha ? "vs_normal_rigid_pt.vso" : "vs_normal_rigid.vso");
         if (!d.vsName || *d.vsName != vs) return decline(role, "another vertex shader");
-        // The depths must be the translated ones: with an upscaler the scene's draws are jittered
-        // and the camera read from the first of them, which stays with the translated renderer.
-        if (d.upscaler) return decline(role, "an upscaler is on");
+        // Upscaler ports stay in compare copies until explicitly enabled.
+        if (d.upscaler && !d.compareCopy && !upscaleAllowed()) return decline(role, "an upscaler is on");
         if (d.pixelPositions) return decline(role, "positions in pixels");
         if (d.depthBias) return decline(role, "a polygon offset");
         if (gpu.maxPushConstants() < sizeof(Push)) return decline(role, "a device with fewer than 240 bytes of push constants");
@@ -1121,7 +1120,8 @@ private:
             skin?"vs_sdw_cas3_skin_pt.vso":alpha?"vs_sdw_cas3_normal_pt.vso":"vs_sdw_cas3_normal.vso";
         if (!d.vsName || *d.vsName!=vs || (skin && !alpha))
             return decline(role,"another vertex shader");
-        if (d.upscaler || d.pixelPositions || d.depthBias || d.instances!=1 || d.primitive!=4 ||
+        if (d.upscaler && !d.compareCopy && !upscaleAllowed()) return decline(role, "an upscaler is on");
+        if (d.pixelPositions || d.depthBias || d.instances!=1 || d.primitive!=4 ||
             d.blend || d.stencil || !d.vsTextures.empty())
             return decline(role,"unsupported raster state or vertex textures");
         if (gpu.maxPushConstants()<sizeof(Push)) return decline(role,"too few push constants");

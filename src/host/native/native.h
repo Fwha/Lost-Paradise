@@ -172,6 +172,9 @@ public:
     virtual std::string lastDrawInfo() const { return {}; }
 };
 
+// Opt in to drawing native scene passes on screen with an upscaler (LPN_NATIVE_UPSCALE=1).
+bool upscaleAllowed();
+
 // Every native pass, in no particular order.
 std::span<Pass* const> passes();
 

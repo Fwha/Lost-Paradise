@@ -5103,6 +5103,23 @@ private:
         float xs = 0, xo = 0, ys = 0, yo = 0, zs = 1, zo = 0;
     };
 
+    // Shared by translated and native draws; a null shader only decides the jitter.
+    bool sceneJitter(const DrawRegs& r, bool hasDepth, const gcn::Program* vs = nullptr) {
+        const uint32_t prim = r.prim, depthControl = r.ctx[reg::kDbDepthControl];
+        // A scene draw (see upscaleSmaa): every draw with the scene's depth buffer bound before SMAA,
+        // full-screen passes too. Jittered alike, the lighting passes rebuild positions where the
+        // depth was rendered: shadows flickered when only the geometry moved. After SMAA, 3D draws
+        // that depth-test against it are jittered too: Ken's aura draws his body again, additively,
+        // with an equal-or-nearer test, and unjittered it passed or failed by frame (it flickered).
+        // 3D draws that write depth are where the camera is read.
+        const bool sceneDepthBound = upOn_ && hasDepth && (uint64_t(r.ctx[reg::kDbZReadBase]) << 8) == sceneDepth_;
+        const bool scene = sceneDepthBound && (!smaaSeen_ || (prim != 17 && ((depthControl >> 1) & 1)));
+        if (scene && !smaaSeen_ && !cam_.valid && ((depthControl >> 2) & 1) && ((depthControl >> 1) & 1) && prim != 17 &&
+            (r.ctx[reg::kPaClVteCntl] & 0xF) && vs)
+            captureCamera(*vs, r);
+        return scene && jitterOn_;
+    }
+
     void captureCamera(const gcn::Program& vs, const DrawRegs& r) {
         if (sharedMiss()) return;
         if (++camTries_ > 8) return; // shaders of another layout: not this frame
@@ -5441,7 +5458,8 @@ void main() {
         // As the translated path: the caches looked up holding m_ shared, started over holding it
         // exclusively when one would change (sharedMiss sets abort_). The surfaces are marked
         // written before anything is recorded, so a start over records nothing twice.
-        bool sharedTry = R().worker_;
+        // Camera capture after a successful native draw needs the exclusive lock.
+        bool sharedTry = R().worker_ && !upOn_;
     retry:
         R().abort_ = false;
         WLock wl(*this, sharedTry);
@@ -5467,6 +5485,7 @@ void main() {
         begin();
         NativeGpu gpu(*this);
         if (!a.psm->nativePass->draw(a.psm->nativeRole, nd, gpu)) return false; // the passes guard their own state
+        sceneJitter(r, nd.depth.view != VK_NULL_HANDLE, &a.vs);
         std::vector<VkImage>& wrote = R().nativeWrote_;
         wrote.clear();
         for (uint32_t i = 0; i < nd.colorCount; ++i)
@@ -5696,6 +5715,7 @@ void main() {
         nd.vkViewport.minDepth = std::clamp(dx ? zo : zo - zs, 0.0f, 1.0f);
         nd.vkViewport.maxDepth = std::clamp(zo + zs, 0.0f, 1.0f);
         if (nd.vkViewport.width < 0) nd.vkViewport.x += nd.vkViewport.width, nd.vkViewport.width = -nd.vkViewport.width;
+        if (sceneJitter(r, nd.depth.view != VK_NULL_HANDLE)) nd.vkViewport.x += jitterX_, nd.vkViewport.y += jitterY_;
         GraphicsState gs{};
         gs.topology = r.prim;
         gs.modeCntl = r.ctx[reg::kPaSuScModeCntl];
@@ -8942,18 +8962,7 @@ void main() {
             if (again()) goto retry;
             return;
         }
-        // A scene draw (see upscaleSmaa): every draw with the scene's depth buffer bound before SMAA,
-        // full-screen passes too. Jittered alike, the lighting passes rebuild positions where the
-        // depth was rendered: shadows flickered when only the geometry moved. After SMAA, 3D draws
-        // that depth-test against it are jittered too: Ken's aura draws his body again, additively,
-        // with an equal-or-nearer test, and unjittered it passed or failed by frame (it flickered).
-        // 3D draws that write depth are where the camera is read.
-        const bool sceneDepthBound = upOn_ && hasDepth && (uint64_t(r.ctx[reg::kDbZReadBase]) << 8) == sceneDepth_;
-        const bool scene = sceneDepthBound && (!smaaSeen_ || (prim != 17 && ((depthControl >> 1) & 1)));
-        if (scene && !smaaSeen_ && !cam_.valid && ((depthControl >> 2) & 1) && ((depthControl >> 1) & 1) && prim != 17 &&
-            (r.ctx[reg::kPaClVteCntl] & 0xF))
-            captureCamera(vs, r);
-        const bool jitter = scene && jitterOn_;
+        const bool jitter = sceneJitter(r, hasDepth, &vs);
         // A draw writing only depth into the open pass's depth buffer joins that pass, its color
         // targets attached but not written. Outside the city gate the game interleaves depth-only
         // draws with color ones on the same depth buffer: each switch was a new pass and barrier,

@@ -3090,7 +3090,7 @@ public:
         const auto vsLoads = alternate ? var.alternateVsLoads : var.vsLoads;
         if (!d.vsName || (!named(*d.vsName, var.vs) && !alternate))
             return decline(role, "another vertex shader");
-        if (d.upscaler) return decline(role, "an upscaler is on");
+        if (d.upscaler && !d.compareCopy && !upscaleAllowed()) return decline(role, "an upscaler is on");
         if (d.pixelPositions) return decline(role, "positions in pixels");
         if (d.depthBias) return decline(role, "a polygon offset");
         if (d.colorCount != 2 || !d.color[0].view || !d.color[1].view || !d.depth.view)
