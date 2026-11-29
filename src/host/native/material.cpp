@@ -1293,6 +1293,53 @@ constexpr Load kPsLoadsP1du[] = {
     {false, 0xe7c, 4, cBlend, 0},
     {false, 0xef0, 1, cPsFlags, 3},
 };
+// r_b1ds: PS 0x53c532700, paired with r_b1d.fxo +17 (VS index 5).
+constexpr Load kPsLoadsB1ds[] = {
+    {false, 0x20, 1, cPsFlags, 0},
+    {false, 0x44, 2, cPsFlags, 1},
+    {false, 0xb8, 4, cShadowMap, 0},
+    {false, 0xec, 4, cShadowMap, 0},
+    {false, 0x124, 4, cTintBase, 0},
+    {false, 0x17c, 4, cTint, 0},
+    {false, 0x1e8, 4, cPointPos, 0},
+    {false, 0x250, 4, cPointColor, 0},
+    {false, 0x2a0, 4, cPointPos + 1, 0},
+    {false, 0x308, 4, cPointColor + 1, 0},
+    {false, 0x358, 4, cPointPos + 2, 0},
+    {false, 0x3c0, 4, cPointColor + 2, 0},
+    {false, 0x410, 4, cPointPos + 3, 0},
+    {false, 0x478, 4, cPointColor + 3, 0},
+    {false, 0x4ec, 4, cPsCamera, 0},
+    {false, 0x4f0, 8, cDir, 0},
+    {false, 0x4f4, 1, cMisc, 1},
+    {false, 0x4f8, 8, cMaterial, 0},
+    {false, 0x4fc, 8, cMul, 0},
+    {false, 0x500, 4, cExposure, 0},
+    {false, 0x504, 4, cAmbient, 0},
+    {false, 0x508, 2, cUvScale, 0},
+    {false, 0x534, 8, cLight, 0},
+    {false, 0x65c, 4, cAmbientTint, 0},
+    {false, 0x6c8, 1, cMisc, 0},
+    {false, 0x9b4, 8, cDistFog, 0},
+    {false, 0xa1c, 1, cMisc, 2},
+    {false, 0xa20, 1, cMisc, 3},
+    {false, 0xa24, 1, cMisc2, 2},
+    {false, 0xa28, 1, cUvBlock, 0},
+    {false, 0xa6c, 1, cPsFlags, 0},
+    {false, 0xa70, 4, cOutScale, 0},
+    {false, 0xac8, 2, cPsFlags, 1},
+    {false, 0xacc, 4, cMask1, 0},
+    {false, 0xad0, 1, cMask0, 2},
+    {false, 0xad4, 1, cMisc2, 3},
+    {false, 0xbf0, 2, cMask2, 0},
+    {false, 0xc54, 4, cMask3, 0},
+    {false, 0xc58, 2, cMask4, 0},
+    {false, 0xc5c, 1, cMask4, 2},
+    {false, 0xd14, 2, cMask5, 0},
+    {false, 0xd18, 1, cMask4, 3},
+    {false, 0xd60, 1, cPsFlags, 0},
+    {false, 0xd7c, 4, cBlend, 0},
+};
 constexpr Load kPsLoadsA2d[] = {
     {false, 0x30, 4, cUvScale, 0},
     {false, 0x94, 1, cPsFlags, 0},
@@ -1692,9 +1739,10 @@ const Variant kVariants[] = {
     {"r_a1x.fxo", "", kPsLoadsA1x, count(kPsLoadsA1x), {0, 0, 0, 0, 0x24}, 9, 0}, // compare: at most 2/255 (~7,300 draws)
     {"r_p1d[ag][tree][plant].fxo", "#define SIMPLE_MATERIAL\n", kPsLoadsPlantAg, count(kPsLoadsPlantAg), {0, 0xd0, 0, 0x614, 0x584, 0, 0, 0x98c, 0x994, 0}, 10, 0}, // compare: within 1/255 (~170 draws)
     {"r_p1du.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define SPECULAR_GREEN\n#define MATERIAL_ALPHA_TEST\n#define P1DU_MATERIAL\n", kPsLoadsP1du, count(kPsLoadsP1du), {0, 0xa0, 0, 0x64c, 0x690, 0x6e0, 0, 0xae8, 0xaf0, 0}, 5, 0, false}, // compare: within 1/255 (~620 draws)
+    {"r_b1ds.fxo", "#define SIMPLE_MATERIAL\n#define GEOMETRIC_NORMAL\n#define P1DU_MATERIAL\n#define B1DS_MATERIAL\n#define MODULATED_ALPHA_TEST\n#define RASTER_DEPTH_MASK\n#define BLEND_ALPHA_BOTH\n", kPsLoadsB1ds, count(kPsLoadsB1ds), {0, 0xa0, 0, 0x648, 0x68c, 0x75c, 0, 0, 0xae4, 0}, 5, 0, true},
 };
 
-constexpr int kVariantCount = 28;
+constexpr int kVariantCount = 29;
 constexpr VertexShaderInfo kVertexShaders[11] = {
     {"r_b1dst_a(vr)2d.fxo", "", kVsLoads, count(kVsLoads), {3, 4, 4, 4, 2, 2, 4}, 7},
     {"r_b1dst.fxo", "#define SIMPLE_MATERIAL\n", kVsLoadsSimple, count(kVsLoadsSimple), {3, 3, 4, 4, 2, 4, 0}, 6},
@@ -2088,6 +2136,9 @@ void main() {
 #ifdef SPECULAR_GREEN
     float specMat = at(5, uv0 * cf(21).xy).g; // 0x6e0
 #endif
+#ifdef B1DS_MATERIAL
+    vec3 specMat = at(5, uv0 * cf(21).xy).rgb; // 0x75c, after screen light and base
+#endif
     float invExposure = 1.0 / cf(39).z;
     float blendBase = mac(1.0 - misc.x, shG, misc.x);
     float screenSpec = mul(mul(screenLight.a, invExposure), shG);
@@ -2111,7 +2162,11 @@ void main() {
         float indirect = mul(mul(a5[i], dc), bp);
         indirect = mac(mul(screenLight[i], invExposure), shG, indirect);
         diffuse = mac(blendBase, mul(it, indirect), diffuse);
+#ifdef B1DS_MATERIAL
+        float lin = mac(spec, specMat[i], mul(b2, diffuse));
+#else
         float lin = mac(spec, specMat, mul(b2, diffuse));
+#endif
         float tx = mul(mul(cf(39).x, lin), 2.0);
         float den = mac(uintBitsToFloat(0x3e19999au), tx, 0.5);
         den = mac(tx, den, uintBitsToFloat(0x3d75c290u));
@@ -2322,7 +2377,7 @@ void main() {
         color = tc * (1.0 - fogAmount) + df0.xyz * fogAmount;
 #endif
     }
-#ifdef P1DU_MATERIAL
+#if defined(P1DU_MATERIAL) && !defined(B1DS_MATERIAL)
 #ifdef MATERIAL_ALPHA_TEST
     // 0xa14..0xa24: raw base alpha, after fog; only survivors sample the mask.
     if (cf(70).x > base.a) discard;
@@ -2332,7 +2387,12 @@ void main() {
 #ifdef MODULATED_ALPHA_TEST
     float alphaGain = mul(mul(misc.z, misc.w), cf(44).z);
     alphaGain = mul(alphaGain, base.a);
+#ifdef B1DS_MATERIAL
+    // 0xa40..0xa50: discard after fog, before the surviving branch samples the mask.
+    if (mac(alphaGain, a1.w, -cf(70).x) < 0.0) discard;
+#else
     if (mac(alphaGain, a1.w, -cf(70).x) < 0.0) demote;
+#endif
     float alpha = mul(alphaGain, a1.w);
 #else
     float alpha = misc.z * misc.w * mul0.w * base.a;
@@ -2346,7 +2406,11 @@ void main() {
         uint mf = cb.c[44].w;
         vec4 k0 = cf(50), k1 = cf(51), k2 = cf(52), k3 = cf(53), k4 = cf(54), k5 = cf(55);
 #ifdef RASTER_DEPTH_MASK
+#ifdef B1DS_MATERIAL
+        float z = gl_FragCoord.w; // translated v4: reciprocal clip w, not window depth
+#else
         float z = gl_FragCoord.z;
+#endif
 #else
         float z = depthAt(ruv);
 #endif
@@ -2470,7 +2534,9 @@ void main() {
         alpha = alpha1;
 #endif
     }
-#ifdef P1DU_MATERIAL
+#ifdef B1DS_MATERIAL
+    float alpha0 = alpha; // no PSView 0x22c load or depth-based alpha override
+#elif defined(P1DU_MATERIAL)
     float alpha0 = has(pf.w, 1u) ? clamp(mul(uintBitsToFloat(0x3a4d9a68u), gl_FragCoord.w), 0.0, 1.0) : alpha;
 #else
     float alpha0 = has(pf.w, 1u) ? clamp(uintBitsToFloat(0x3a4d9a68u) * gl_FragCoord.z, 0.0, 1.0) : alpha;
