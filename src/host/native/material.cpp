@@ -2535,19 +2535,20 @@ void main() {
 #if (defined(P1DU_MATERIAL) && !defined(B1DS_MATERIAL)) || defined(P1D_AG_MATERIAL)
 #ifdef MATERIAL_ALPHA_TEST
     // P1DU 0xa14..0xa24 / P1D_AG 0x8a8..0x8b8: raw alpha after fog, before mask samples.
+#if defined(P1D_AG_MATERIAL) || defined(BARE_MATERIAL)
+    // Keep alpha-rejected lanes alive for the mask samples' derivatives.
+    if (cf(70).x > base.a) demote;
+#else
     if (cf(70).x > base.a) discard;
+#endif
 #endif
     float alpha = mul(mul(cf(44).z, mul(misc.w, misc.z)), base.a);
 #else
 #ifdef MODULATED_ALPHA_TEST
     float alphaGain = mul(mul(misc.z, misc.w), cf(44).z);
     alphaGain = mul(alphaGain, base.a);
-#ifdef B1DS_MATERIAL
-    // 0xa40..0xa50: discard after fog, before the surviving branch samples the mask.
-    if (mac(alphaGain, a1.w, -cf(70).x) < 0.0) discard;
-#else
+    // Keep alpha-rejected lanes alive for the mask samples' derivatives.
     if (mac(alphaGain, a1.w, -cf(70).x) < 0.0) demote;
-#endif
     float alpha = mul(alphaGain, a1.w);
 #else
     float alpha = misc.z * misc.w * mul0.w * base.a;
@@ -2727,7 +2728,7 @@ std::string p1dFragmentSource() {
     replace("float alpha = mul(mul(cf(44).z, mul(misc.w, misc.z)), base.a);",
             "float alpha = mul(mul(mul(misc.w, misc.z), cf(44).z), base.a);");
     // 0xc68/0xc80: the same ordered depth response as P1D_AG. Samples stay
-    // implicit-LOD, after the raw-alpha discard (0x9e4), inside its survivor.
+    // implicit-LOD; alpha-rejected lanes remain helpers for their derivatives.
     replace("#ifdef P1D_AG_MATERIAL",
             "#if defined(P1D_AG_MATERIAL) || defined(BARE_MATERIAL)");
     return source;
@@ -4391,6 +4392,14 @@ public:
         if (role < 1 || role > kVariantCount) return false;
         const Variant& var = kVariants[role - 1];
         if (var.unmatched && !d.compareCopy) return decline(role, "not yet matched (drawn into compare copies only)");
+        // LPN_MATERIAL_OFF=29,31: those roles are left to the translated renderer (bisecting).
+        static const std::set<int> off = [] {
+            std::set<int> r;
+            if (const char* e = std::getenv("LPN_MATERIAL_OFF"))
+                for (const char* p = e; *p;) { char* end; const long v = std::strtol(p, &end, 10); if (end == p) { ++p; continue; } r.insert(int(v)); p = end; }
+            return r;
+        }();
+        if (off.count(role)) return decline(role, "turned off (LPN_MATERIAL_OFF)");
         if (var.loads == kPsLoadsB2dutRef) {
             // PS 0x10 loads image 0's T# (sample 0x74, the detail normal).
             // It can be a cube: the translated shader uses cubeDir(s, t, face),
