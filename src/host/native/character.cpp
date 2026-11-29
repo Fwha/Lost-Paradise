@@ -3945,7 +3945,14 @@ public:
         const auto vsLoads = alternate ? var.alternateVsLoads : var.vsLoads;
         if (!d.vsName || ((role == kEyeO1dRole || role == kEyeRefRole || hflash) ? *d.vsName != var.vs
                                               : (!named(*d.vsName, var.vs) && !alternate)))
+        {
+            if (hflash) { // which other VS the edge flash comes with (one log line each)
+                static thread_local std::string why;
+                why = "another vertex shader: " + (d.vsName ? *d.vsName : std::string("?"));
+                return decline(role, why.c_str());
+            }
             return decline(role, "another vertex shader");
+        }
         if (d.upscaler) return decline(role, "an upscaler is on");
         if (d.pixelPositions) return decline(role, "positions in pixels");
         if (d.depthBias) return decline(role, "a polygon offset");
@@ -3961,8 +3968,16 @@ public:
                 !b.blendEnable || b.srcColorBlendFactor != VK_BLEND_FACTOR_ONE ||
                 b.dstColorBlendFactor != VK_BLEND_FACTOR_ONE || b.colorBlendOp != VK_BLEND_OP_ADD ||
                 b.srcAlphaBlendFactor != VK_BLEND_FACTOR_ONE || b.dstAlphaBlendFactor != VK_BLEND_FACTOR_ONE ||
-                b.alphaBlendOp != VK_BLEND_OP_ADD)
-                return decline(role, "not the additive RGB hflash state");
+                b.alphaBlendOp != VK_BLEND_OP_ADD) {
+                static thread_local std::string why;
+                char t[160];
+                std::snprintf(t, sizeof t, "not the additive RGB hflash state: format %d mask 0x%x blend %d src %d/%d dst %d/%d op %d/%d",
+                              int(d.color[0].format), unsigned(d.writeMask), int(b.blendEnable), int(b.srcColorBlendFactor),
+                              int(b.srcAlphaBlendFactor), int(b.dstColorBlendFactor), int(b.dstAlphaBlendFactor),
+                              int(b.colorBlendOp), int(b.alphaBlendOp));
+                why = t;
+                return decline(role, why.c_str());
+            }
             if (!z.depthTestEnable || z.depthWriteEnable || z.depthCompareOp != VK_COMPARE_OP_LESS_OR_EQUAL ||
                 z.stencilTestEnable || z.depthBoundsTestEnable)
                 return decline(role, "not the hflash scene depth test");
@@ -4047,7 +4062,11 @@ public:
                               i, v->dfmt, v->nfmt, v->stride, v->dstSel, v->components, v->indexVgpr);
                 return decline(role, why);
             }
-            if (hflash && v->stride != 60) return decline(role, "not the stride-60 hflash mesh");
+            if (hflash && v->stride != 60) {
+                static thread_local std::string why;
+                why = "not the stride-60 hflash mesh: stride " + std::to_string(v->stride);
+                return decline(role, why.c_str());
+            }
             const uint64_t offset = uint64_t(v->data.byteOffset) + v->offset;
             if (offset > UINT32_MAX) return decline(role, "a vertex offset overflow");
             const uint32_t at = i < 6 ? cFetch + i : cFetchExtra + i - 6;
