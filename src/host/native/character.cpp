@@ -3619,7 +3619,9 @@ std::string eyeRefSource(std::string source, bool vertex) {
         source.replace(source.find(from), std::strlen(from), to);
     };
     const auto branch = [&](const char* first, const char* last, const char* replacement) {
-        const size_t at = source.find(first), end = source.find(last, at);
+        // Fragment anchors also occur in HAIR; restrict them to the active EYE arm.
+        const size_t begin = vertex ? 0 : source.find("#elif defined(EYE)");
+        const size_t at = source.find(first, begin), end = source.find(last, at);
         source.insert(end, "\n#endif\n");
         source.insert(at, std::string("#ifdef EYE_REF\n") + replacement + "\n#else\n");
     };
