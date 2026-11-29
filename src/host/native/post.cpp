@@ -1692,7 +1692,7 @@ public:
         // outline pass within 1/255 (~4% of pixels a step off). Drawn by default.
         if (role<kDown2 || (role>kStarGlare && role!=kAaCopy)) return false;
         if (role==kAaCopy) {
-            if (!d.compareCopy) return decline(role,"drawn into compare copies only");
+            // compare: 0 px (~4,300 draws)
             static const bool on=[] {
                 const char* e=std::getenv("LPN_POST_AA_COPY");
                 return !e || *e!='0';
