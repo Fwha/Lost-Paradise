@@ -139,7 +139,8 @@ struct {
 const bool gPacingStats = getenv("LPN_PROFILE") != nullptr;
 
 void showFrame(Shown& s) {
-    std::vector<uint32_t> rendered;
+    // showFrame runs only on lpn-display; keep the allocation between frames.
+    static std::vector<uint32_t> rendered;
     Frame frame = s.frame;
     if (s.rendered) {
         // Show what the GPU rendered into the buffer.

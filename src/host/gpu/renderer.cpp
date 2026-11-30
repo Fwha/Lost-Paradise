@@ -57,6 +57,7 @@ struct iovec {
 #include <cstdlib>
 #include <cstdio>
 #include <bit>
+#include <bitset>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -385,9 +386,23 @@ private:
         while (size) {
             const uint64_t page = addr & ~uint64_t(kPage - 1);
             const size_t off = size_t(addr - page), n = std::min(size, kPage - off);
-            const uint8_t* src = lookup(page);
-            if (!src) return readGuest(addr, out, size); // unmapped page or mapping edge: exact read
-            std::memcpy(out, src + off, n);
+            // Cache only requested dwords. Unaligned/partial reads retain exact-read
+            // fault semantics rather than touching neighbouring bytes.
+            if ((off | n) & 3) {
+                if (!readGuest(addr, out, n)) return false;
+            } else {
+                Page& data = lookup(page);
+                const size_t first = off / 4, end = (off + n) / 4;
+                for (size_t i = first; i < end;) {
+                    if (data.valid[i]) { ++i; continue; }
+                    const size_t start = i++;
+                    while (i < end && !data.valid[i]) ++i;
+                    if (!readGuest(page + start * 4, data.bytes.data() + start * 4, (i - start) * 4))
+                        return readGuest(addr, out, size); // mapping edge: exact read
+                    for (size_t j = start; j < i; ++j) data.valid.set(j);
+                }
+                std::memcpy(out, data.bytes.data() + off, n);
+            }
             out += n;
             addr += n;
             size -= n;
@@ -401,32 +416,38 @@ private:
     static constexpr size_t kPage = 4096;
     // Recently used pages, direct-mapped in front of the map: a draw's loads hop between a few
     // pages (descriptors, constants), and a map lookup each cost more than the copy.
+    struct Page {
+        std::array<uint8_t, kPage> bytes;
+        std::bitset<kPage / 4> valid{};
+    };
     struct Slot {
         uint64_t page = ~0ull;
-        const uint8_t* data = nullptr;
+        Page* data = nullptr;
     };
     static constexpr size_t kSlots = 256;
     Slot& slot(uint64_t page) { return slots_[(page / kPage) & (kSlots - 1)]; }
-    const uint8_t* lookup(uint64_t page) {
+    Page& lookup(uint64_t page) {
         Slot& s = slot(page);
-        if (s.page == page) return s.data;
+        if (s.page == page) return *s.data;
         auto it = pages_.find(page);
         if (it == pages_.end()) {
-            std::unique_ptr<std::array<uint8_t, kPage>> data;
+            std::unique_ptr<Page> data;
             if (!spare_.empty()) {
                 data = std::move(spare_.back());
                 spare_.pop_back();
+                data->valid.reset();
             } else {
-                data = std::make_unique<std::array<uint8_t, kPage>>();
+                // The bytes are read only after their validity bits have been set.
+                data.reset(new Page);
             }
-            if (!readGuest(page, data->data(), kPage)) spare_.push_back(std::move(data));
             it = pages_.emplace(page, std::move(data)).first;
         }
         s.page = page;
-        return s.data = it->second ? it->second->data() : nullptr;
+        s.data = it->second.get();
+        return *s.data;
     }
-    std::unordered_map<uint64_t, std::unique_ptr<std::array<uint8_t, kPage>>> pages_; // null: unreadable
-    std::vector<std::unique_ptr<std::array<uint8_t, kPage>>> spare_; // page buffers to reuse (a few thousand a frame)
+    std::unordered_map<uint64_t, std::unique_ptr<Page>> pages_;
+    std::vector<std::unique_ptr<Page>> spare_;
     std::array<Slot, kSlots> slots_{};
 };
 
@@ -568,9 +589,11 @@ struct CachedProgram {
     size_t loadsTrace = 0;
     std::vector<std::pair<uint64_t, uint64_t>> code; // [start, end) of the code analysed
     uint64_t codeHash = 0;
+    uint64_t dataSubmit = ~0ull; // submission whose launch/data/resources prog currently holds
     uint64_t checkedSubmit = ~0ull; // the submission codeHash was last verified in
     ShaderModule* module = nullptr;
     bool valid = false;
+    std::shared_ptr<const gcn::Program> drawPart;
 };
 
 // The analyses of one shader launch key, most recently used first: user data or memory can send
@@ -886,6 +909,7 @@ public:
             a = analyses_.back().get();
             a->ready = false;
         }
+        a->vsPart.reset(), a->psPart.reset();
         a->ok = a->repeat = false;
         a->vsm = a->psm = nullptr;
         a->vsc = a->psc = nullptr;
@@ -1000,7 +1024,7 @@ public:
         const size_t n = taken_.size();
         if (takenNext_ + 6 < n) { // the resource list headers
             const DrawAnalysis& x = *taken_[takenNext_ + 6];
-            for (const gcn::Program* p : {&x.vs, &x.ps}) {
+            for (const gcn::Program* p : {&x.readVs(), &x.readPs()}) {
                 __builtin_prefetch(&p->buffers);
                 __builtin_prefetch(&p->images);
             }
@@ -1009,7 +1033,7 @@ public:
         }
         if (takenNext_ + 3 < n) { // the resource lists themselves, and their bindings resolved ahead
             const DrawAnalysis& x = *taken_[takenNext_ + 3];
-            for (const gcn::Program* p : {&x.vs, &x.ps}) {
+            for (const gcn::Program* p : {&x.readVs(), &x.readPs()}) {
                 prefetchRange(p->buffers.data(), p->buffers.size() * sizeof(gcn::BufferResource));
                 prefetchRange(p->images.data(), p->images.size() * sizeof(gcn::ImageResource));
             }
@@ -1018,7 +1042,7 @@ public:
         }
         if (takenNext_ + 1 < n) { // the image memo entries for its images
             const DrawAnalysis& x = *taken_[takenNext_ + 1];
-            for (const gcn::Program* p : {&x.vs, &x.ps})
+            for (const gcn::Program* p : {&x.readVs(), &x.readPs()})
                 for (const gcn::ImageResource& t : p->images) prefetchRange(&imageMemos_[imageMemoSet(t)], 2 * sizeof(ImageMemo));
         }
     }
@@ -1647,7 +1671,9 @@ public:
             doneCv_.wait(lock, [&] { return completed_ >= c.seq; });
         }
         const auto* src = static_cast<const uint8_t*>(displays_[c.slot].ptr);
-        pixels.assign(size_t(width) * height, 0);
+        pixels.resize(size_t(width) * height);
+        // A full-size readback overwrites every pixel. Preserve zero padding for a smaller copy.
+        if (c.w != width || c.h != height) std::fill(pixels.begin(), pixels.end(), 0);
         for (uint32_t y = 0; y < c.h; ++y) std::memcpy(&pixels[size_t(y) * width], src + size_t(y) * c.w * 4, c.w * 4);
     }
 
@@ -5450,7 +5476,7 @@ void main() {
         if (!m.nativeChecked) {
             if (!native::shaderNamesReady()) return false;
             m.nativeChecked = true;
-            const std::string& name = native::shaderNameAt(a.ps.launch.entry, &readGuest);
+            const std::string& name = native::shaderNameAt(a.readPs().launch.entry, &readGuest);
             if (name != "?") m.gameName = &name;
             const native::Claim c = native::claim(name);
             m.nativePass = c.pass, m.nativeRole = c.role;
@@ -5665,9 +5691,9 @@ void main() {
         nd.psName = a.psm->gameName;
         nd.primitive = r.prim;
         nd.count = d.count;
-        if (!nativeTargets(r, a.ps.launch.colorSwap, a.ps.launch.colorComps, nd, written, depthWritten) || R().abort_) return false;
+        if (!nativeTargets(r, a.readPs().launch.colorSwap, a.readPs().launch.colorComps, nd, written, depthWritten) || R().abort_) return false;
         R().sampledSurfaces_.clear(); // filled by resolveImage: render targets the draw samples
-        for (const gcn::ImageResource& im : a.ps.images) {
+        for (const gcn::ImageResource& im : a.readPs().images) {
             if (im.storage) return false;
             const ImageBinding b = resolveImage(im);
             if (R().abort_) return false;
@@ -5675,10 +5701,10 @@ void main() {
             t.view = b.view, t.sampler = b.sampler;
             t.scale[0] = b.scale[0], t.scale[1] = b.scale[1];
             t.address = im.base(), t.width = im.width(), t.height = im.height();
-            t.pc = uint32_t(im.pc - a.ps.launch.entry);
+            t.pc = uint32_t(im.pc - a.readPs().launch.entry);
             nd.textures.push_back(t);
         }
-        for (const gcn::ImageResource& im : a.vs.images) {
+        for (const gcn::ImageResource& im : a.readVs().images) {
             if (im.storage) return false;
             const ImageBinding b = resolveImage(im);
             if (R().abort_) return false;
@@ -5686,7 +5712,7 @@ void main() {
             t.view = b.view, t.sampler = b.sampler;
             t.scale[0] = b.scale[0], t.scale[1] = b.scale[1];
             t.address = im.base(), t.width = im.width(), t.height = im.height();
-            t.pc = uint32_t(im.pc - a.vs.launch.entry);
+            t.pc = uint32_t(im.pc - a.readVs().launch.entry);
             nd.vsTextures.push_back(t);
         }
         if (!a.psLoads || !a.vsLoads) return false;
@@ -5698,7 +5724,7 @@ void main() {
                 return true;
             };
         };
-        nd.load = loads(a.ps, *a.psLoads);
+        nd.load = loads(a.readPs(), *a.psLoads);
         auto offsets = [](const gcn::Program& p, const std::map<uint64_t, uint32_t>& m) {
             return [&p, &m](uint32_t pc) -> int64_t {
                 auto it = m.find(p.launch.entry + pc);
@@ -5708,17 +5734,17 @@ void main() {
         // A module's load offsets are the same for every draw only with generic translation (its
         // scalar loads laid out first, by pc); specialised translations can lay them out otherwise.
         if (gcn::genericTranslation()) nd.vsId = a.vsm, nd.psId = a.psm;
-        nd.vsData = a.vs.data.data(), nd.vsSize = a.vs.data.size();
-        nd.psData = a.ps.data.data(), nd.psSize = a.ps.data.size();
-        nd.vsOffset = offsets(a.vs, *a.vsLoads), nd.psOffset = offsets(a.ps, *a.psLoads);
-        nd.vsLoad = loads(a.vs, *a.vsLoads);
-        nd.vsCodeMatches = [entry=a.vs.launch.entry](std::span<const uint32_t> words) {
+        nd.vsData = a.readVs().data.data(), nd.vsSize = a.readVs().data.size();
+        nd.psData = a.readPs().data.data(), nd.psSize = a.readPs().data.size();
+        nd.vsOffset = offsets(a.readVs(), *a.vsLoads), nd.psOffset = offsets(a.readPs(), *a.psLoads);
+        nd.vsLoad = loads(a.readVs(), *a.vsLoads);
+        nd.vsCodeMatches = [entry=a.readVs().launch.entry](std::span<const uint32_t> words) {
             std::vector<uint32_t> actual(words.size());
             return !words.empty() && readGuest(entry,actual.data(),words.size_bytes()) &&
                    std::equal(words.begin(),words.end(),actual.begin());
         };
         if (a.vsm && a.vsm->gameName) nd.vsName = a.vsm->gameName;
-        else nd.vsName = &native::shaderNameAt(a.vs.launch.entry, &readGuest);
+        else nd.vsName = &native::shaderNameAt(a.readVs().launch.entry, &readGuest);
         nd.instances = std::max(r.numInstances, 1u);
         // The vertex shader's buffers, as bindBuffer resolves them (without the per-draw words).
         auto buffer = [&](uint64_t base, uint64_t size, native::Buffer& out) {
@@ -5732,12 +5758,12 @@ void main() {
             return true;
         };
         int32_t slot = 0;
-        for (const gcn::BufferResource& b : a.vs.buffers) {
+        for (const gcn::BufferResource& b : a.readVs().buffers) {
             native::VertexBuffer vb;
-            if (a.vs.fetchSite && b.pc == a.vs.fetchSite) { // a fetch slot: its control word (gcn analysis fetch())
+            if (a.readVs().fetchSite && b.pc == a.readVs().fetchSite) { // a fetch slot: its control word (gcn analysis fetch())
                 vb.slot = slot++;
-                if (b.data + 5 >= a.vs.data.size()) return false;
-                const uint32_t c = a.vs.data[b.data + 5];
+                if (b.data + 5 >= a.readVs().data.size()) return false;
+                const uint32_t c = a.readVs().data[b.data + 5];
                 vb.components = (c >> 2) & 7, vb.indexVgpr = c & 3, vb.offset = c >> 8;
                 if (!vb.components) { // not loaded by this mesh's fetch shader
                     nd.vertex.push_back(vb);
@@ -5748,7 +5774,7 @@ void main() {
             if (!buffer(b.base(), bindSize(b), vb.data)) return false;
             vb.stride = b.stride(), vb.records = b.numRecords(), vb.dfmt = b.dfmt, vb.nfmt = b.nfmt;
             vb.dstSel = b.sharp[3] & 0xFFF;
-            vb.pc = uint32_t(b.pc - a.vs.launch.entry);
+            vb.pc = uint32_t(b.pc - a.readVs().launch.entry);
             nd.vertex.push_back(vb);
         }
         if (d.kind == DrawCall::kIndexed) {
@@ -6462,8 +6488,8 @@ void main() {
         }
         const uint64_t index = d.indexAddr + uint64_t(d.indexOffset) * (r.indexType ? 4 : 2);
         uint64_t vertex = 0;
-        for (const gcn::BufferResource& b : a.vs.buffers)
-            if (a.vs.fetchSite && b.pc == a.vs.fetchSite && b.known) {
+        for (const gcn::BufferResource& b : a.readVs().buffers)
+            if (a.readVs().fetchSite && b.pc == a.readVs().fetchSite && b.known) {
                 vertex = b.base();
                 break;
             }
@@ -6478,9 +6504,9 @@ void main() {
             // Where the view constants are: the vertex stage's slots against the V# the shader read.
             uint64_t view = 0;
             for (const auto& [pc, at] : vsLoads) {
-                const uint32_t off = uint32_t(pc - a.vs.launch.entry);
-                if ((off == 0xbc || off == 0xb0 || off == 0x2c0) && at + 2 <= a.vs.data.size())
-                    view = (a.vs.data[at] | (uint64_t(a.vs.data[at + 1] & 0xFFF) << 32));
+                const uint32_t off = uint32_t(pc - a.readVs().launch.entry);
+                if ((off == 0xbc || off == 0xb0 || off == 0x2c0) && at + 2 <= a.readVs().data.size())
+                    view = (a.readVs().data[at] | (uint64_t(a.readVs().data[at + 1] & 0xFFF) << 32));
             }
             std::fprintf(stderr, "[native] engine check: draw at 0x%x matches; view constants V# 0x%" PRIx64
                                  ", state slots 0x%" PRIx64 " 0x%" PRIx64 " 0x%" PRIx64 " 0x%" PRIx64 "\n",
@@ -6508,9 +6534,9 @@ void main() {
             // The alpha-tested casters' texture (pc 0x24 of ps_shadowmap_pt): its T# and S# words.
             // The alpha-tested casters' texture (pc 0x24 of ps_shadowmap_pt) and the vertex shader's
             // fetch shader (s[0:1]): where the context, its state block or its user-data table hold them.
-            const uint64_t fetch = (uint64_t(a.vs.launch.userData[1]) << 32) | a.vs.launch.userData[0];
-            for (const gcn::ImageResource& im : a.ps.images) {
-                if (im.pc - a.ps.launch.entry != 0x24) continue;
+            const uint64_t fetch = (uint64_t(a.readVs().launch.userData[1]) << 32) | a.readVs().launch.userData[0];
+            for (const gcn::ImageResource& im : a.readPs().images) {
+                if (im.pc - a.readPs().launch.entry != 0x24) continue;
                 std::fprintf(stderr, "[native] engine check:   alpha texture T# %08x %08x %08x %08x S# %08x %08x %08x %08x, fetch shader 0x%" PRIx64 "\n",
                              im.t[0], im.t[1], im.t[2], im.t[3], im.s[0], im.s[1], im.s[2], im.s[3], fetch);
                 auto find = [&](const std::shared_ptr<std::vector<uint8_t>>& block, const char* what) {
@@ -6536,39 +6562,39 @@ void main() {
         if (same) {
             uint32_t off[4] = {}, flags = 0;
             auto load = [&](uint32_t pc, uint32_t* out, uint32_t n) {
-                auto it = vsLoads.find(a.vs.launch.entry + pc);
-                if (it == vsLoads.end() || it->second + n > a.vs.data.size()) return false;
-                std::memcpy(out, &a.vs.data[it->second], n * 4);
+                auto it = vsLoads.find(a.readVs().launch.entry + pc);
+                if (it == vsLoads.end() || it->second + n > a.readVs().data.size()) return false;
+                std::memcpy(out, &a.readVs().data[it->second], n * 4);
                 return true;
             };
             const bool got = load(0x10, off, 4) && load(0x20, &flags, 1);
             uint32_t dfmt = 0, nfmt = 0, foff = 0;
             int64_t uvAt = -1; // the coordinates' slot: where in the vertex, and its format
             uint32_t uvFmt = 0, slotIndex = 0;
-            for (const gcn::BufferResource& b : a.vs.buffers)
-                if (a.vs.fetchSite && b.pc == a.vs.fetchSite && b.data + 5 < a.vs.data.size()) {
-                    if (slotIndex == 0) dfmt = b.dfmt, nfmt = b.nfmt, foff = a.vs.data[b.data + 5] >> 8;
-                    if (slotIndex == 1 && b.known) uvAt = int64_t(b.base() + (a.vs.data[b.data + 5] >> 8)) - int64_t(e.vertexBase), uvFmt = b.dfmt | b.nfmt << 4 | (b.sharp[3] & 0xFFF) << 8;
+            for (const gcn::BufferResource& b : a.readVs().buffers)
+                if (a.readVs().fetchSite && b.pc == a.readVs().fetchSite && b.data + 5 < a.readVs().data.size()) {
+                    if (slotIndex == 0) dfmt = b.dfmt, nfmt = b.nfmt, foff = a.readVs().data[b.data + 5] >> 8;
+                    if (slotIndex == 1 && b.known) uvAt = int64_t(b.base() + (a.readVs().data[b.data + 5] >> 8)) - int64_t(e.vertexBase), uvFmt = b.dfmt | b.nfmt << 4 | (b.sharp[3] & 0xFFF) << 8;
                     ++slotIndex;
                 }
             char key[200];
             std::snprintf(key, sizeof key, "site 0x%x vs %s off %g %g %g flags 0x%x pos dfmt %u nfmt %u offset %u fmt 0x%x uv at %lld fmt 0x%x stride %u view %s", e.site,
-                          native::shaderNameAt(a.vs.launch.entry, &readGuest).c_str(), got ? std::bit_cast<float>(off[0]) : -1.0f,
+                          native::shaderNameAt(a.readVs().launch.entry, &readGuest).c_str(), got ? std::bit_cast<float>(off[0]) : -1.0f,
                           std::bit_cast<float>(off[1]), std::bit_cast<float>(off[2]), flags, dfmt, nfmt, foff, e.vertexFormat & 0xF,
                           (long long)uvAt, uvFmt, e.stride,
                           [&] {
                               for (const auto& [pc, at] : vsLoads) {
-                                  const uint32_t o = uint32_t(pc - a.vs.launch.entry);
-                                  if ((o == 0xbc || o == 0xb0) && at + 2 <= a.vs.data.size())
-                                      return (a.vs.data[at] | (uint64_t(a.vs.data[at + 1] & 0xFFF) << 32)) == (e.view & 0xFFFFFFFFFFull) ? "same" : "differs";
+                                  const uint32_t o = uint32_t(pc - a.readVs().launch.entry);
+                                  if ((o == 0xbc || o == 0xb0) && at + 2 <= a.readVs().data.size())
+                                      return (a.readVs().data[at] | (uint64_t(a.readVs().data[at + 1] & 0xFFF) << 32)) == (e.view & 0xFFFFFFFFFFull) ? "same" : "differs";
                               }
                               return "?";
                           }());
             if (engineKinds_.insert(key).second && engineKinds_.size() <= 32) std::fprintf(stderr, "[native] engine check: kind %s\n", key);
             if (uvAt >= 0) { // an alpha-tested caster: the engine's coordinates and texture against the game's
                 bool tex = false;
-                for (const gcn::ImageResource& im : a.ps.images)
-                    if (im.pc - a.ps.launch.entry == 0x24) tex = std::memcmp(im.t, e.texture, 32) == 0;
+                for (const gcn::ImageResource& im : a.readPs().images)
+                    if (im.pc - a.readPs().launch.entry == 0x24) tex = std::memcmp(im.t, e.texture, 32) == 0;
                 const bool uv = e.uvKnown && e.uvStream == 0 && int64_t(e.uvOffset) == uvAt && (e.uvWord3 & 0x7FFFF) == (((uvFmt >> 8) & 0xFFF) | (((uvFmt >> 4) & 7) << 12) | ((uvFmt & 0xF) << 15));
                 ++engineAlpha_[(uv ? 0 : 1) + (tex ? 0 : 2)];
                 if ((!uv || !tex) && engineAlpha_[1] + engineAlpha_[2] + engineAlpha_[3] <= 10) {
@@ -6934,7 +6960,7 @@ void main() {
         // turns into two): skipped, its target would keep a frame from before, which the game's
         // later passes and the upscaler would read. That colour is copied over in its place.
         uint64_t colour = 0;
-        for (const auto& t : a.ps.images)
+        for (const auto& t : a.readPs().images)
             if (!t.storage && t.base() != smaaWeights_ && t.base() != in.colorAddr && t.width() >= in.w && t.height() >= in.h)
                 colour = t.base();
         if (colour) {
@@ -7145,7 +7171,7 @@ void main() {
     bool upscaleTouches(const DrawCall& d, const GpuRegs& r, const DrawAnalysis& a) const {
         const uint64_t scene = upRedirect_ ? upSceneAddr_ : upIn_.on ? upIn_.colorAddr : 0;
         if (!scene) return false;
-        for (const gcn::Program* p : {&a.vs, &a.ps})
+        for (const gcn::Program* p : {&a.readVs(), &a.readPs()})
             for (const auto& t : p->images)
                 if (t.base() == scene) return true;
         return upRedirect_ && rendersInto(d, r, scene);
@@ -7158,7 +7184,7 @@ void main() {
     void upscaleTouch(const DrawCall& d, const GpuRegs& r, const DrawAnalysis& a) {
         bool samples = false, stores = false;
         const uint64_t scene = upRedirect_ ? upSceneAddr_ : upIn_.colorAddr;
-        for (const gcn::Program* p : {&a.vs, &a.ps})
+        for (const gcn::Program* p : {&a.readVs(), &a.readPs()})
             for (const auto& t : p->images)
                 if (t.base() == scene) (t.storage ? stores : samples) = true;
         stores = stores || rendersInto(d, r, scene);
@@ -7173,7 +7199,7 @@ void main() {
         const uint32_t outW = upOutW_ > 16 ? upOutW_ - 16 : upOutW_;
         bool toOutput = d.kind != DrawCall::kDispatch && targetW >= outW;
         if (d.kind == DrawCall::kDispatch)
-            for (const gcn::Program* p : {&a.vs, &a.ps})
+            for (const gcn::Program* p : {&a.readVs(), &a.readPs()})
                 for (const auto& t : p->images)
                     if (t.storage && t.base() != scene && t.width() >= outW) toOutput = true;
         // A draw that composites the scene into another target of its size (the bloom's blend
@@ -7195,7 +7221,7 @@ void main() {
                 // has not written (the depth buffer aside). A copy blended straight back (the game's
                 // glow, every frame, depth tested) is not.
                 bool earlier = false;
-                for (const gcn::Program* p : {&a.vs, &a.ps})
+                for (const gcn::Program* p : {&a.readVs(), &a.readPs()})
                     for (const auto& t : p->images)
                         if (!t.storage && t.width() == upIn_.w && t.height() == upIn_.h && !depths_.count(t.base()) &&
                             std::find(upWritten_.begin(), upWritten_.end(), t.base()) == upWritten_.end())
@@ -7257,7 +7283,7 @@ void main() {
             upDiagShape_ += "d" + std::to_string(((cb[::gpu::ctx::kCbColorPitch] & 0x7FF) + 1) * 8);
         }
         if (upRedirect_) line += " [after upscaling]";
-        for (const gcn::Program* p : {&a.vs, &a.ps})
+        for (const gcn::Program* p : {&a.readVs(), &a.readPs()})
             for (const auto& t : p->images) {
                 std::snprintf(buf, sizeof buf, "; %s 0x%" PRIx64 "%s %ux%u", t.storage ? "stores" : "reads", t.base(),
                               t.base() == scene ? " (scene)" : "", t.width(), t.height());
@@ -7293,7 +7319,7 @@ void main() {
     // A draw that renders into that target first makes it this frame's picture.
     static bool writes(const DrawCall& d, const GpuRegs& r, const DrawAnalysis& a, uint64_t addr) {
         if (rendersInto(d, r, addr)) return true;
-        for (const gcn::Program* p : {&a.vs, &a.ps})
+        for (const gcn::Program* p : {&a.readVs(), &a.readPs()})
             for (const auto& t : p->images)
                 if (t.storage && t.base() == addr) return true;
         return false;
@@ -7309,7 +7335,7 @@ void main() {
                 const uint32_t pitch = ((cb[::gpu::ctx::kCbColorPitch] & 0x7FF) + 1) * 8;
                 if (((cb[::gpu::ctx::kCbColorInfo] >> 2) & 0x1F) && pitch >= upSceneW_) add(uint64_t(cb[0]) << 8);
             }
-        for (const gcn::Program* p : {&a.vs, &a.ps})
+        for (const gcn::Program* p : {&a.readVs(), &a.readPs()})
             for (const auto& t : p->images)
                 if (t.storage && t.width() >= upSceneW_) add(t.base());
     }
@@ -7322,7 +7348,7 @@ void main() {
             upLastScene_ = 0;
             return;
         }
-        for (const gcn::Program* p : {&a.vs, &a.ps})
+        for (const gcn::Program* p : {&a.readVs(), &a.readPs()})
             for (const auto& t : p->images)
                 if (!t.storage && t.base() == upLastScene_) {
                     // Which pass reads it, once each: to tell the game's afterimage from a pass it
@@ -8127,7 +8153,23 @@ void main() {
     struct AnalysisCtx {
         explicit AnalysisCtx(Overlays& o) : pages(o) {}
         PageCache pages;
-        const gcn::ReadMemory read = [this](uint64_t a, void* d, size_t n) { return pages.read(a, d, n); };
+        std::shared_ptr<const native::EngineSceneDraw> scene;
+        uint32_t sceneId = 0;
+        const gcn::ReadMemory read = [this](uint64_t a, void* d, size_t n) {
+            // A job owns this immutable capture until all its scalar reads have finished.
+            // Avoid a ring-slot lock and shared_ptr acquisition for every feed load.
+            if (scene && native::feedAddress(a))
+                for (uint32_t stage = 0; stage < 2; ++stage) {
+                    const uint64_t base = native::feedTable(sceneId, stage, 0);
+                    const auto& table = stage ? scene->ps.table : scene->vs.table;
+                    const uint64_t off = a - base, bytes = table.size() * 4ull;
+                    if (off <= bytes && n <= bytes - off) {
+                        std::memcpy(d, reinterpret_cast<const uint8_t*>(table.data()) + off, n);
+                        return true;
+                    }
+                }
+            return pages.read(a, d, n);
+        };
         std::unordered_map<std::string, ProgramVariants> programs;
         size_t programCount = 0;
         gcn::Program replayScratch; // its storage cycles through adopt() (no allocations per launch)
@@ -8151,7 +8193,14 @@ void main() {
         bool repeat = false; // both programs repeat the worker's previous draw's (analysis only)
         const void *vsc = nullptr, *psc = nullptr; // the cached programs (analysis only)
         ShaderModule *vsm = nullptr, *psm = nullptr; // a dispatch's module is vsm
-        gcn::Program vs, ps;
+        gcn::Program vs, ps; // recorder-owned mutable translated data
+        std::shared_ptr<const gcn::Program> vsPart, psPart;
+        const gcn::Program& readVs() const { return vsPart ? *vsPart : vs; }
+        const gcn::Program& readPs() const { return psPart ? *psPart : ps; }
+        void materialize() {
+            if (vsPart) { takeDrawPart(vs, *vsPart); vsPart.reset(); }
+            if (psPart) { takeDrawPart(ps, *psPart); psPart.reset(); }
+        }
         // Worked out off the recorder, which compared these itself for every draw (fastDraw):
         uint64_t seq = 0;     // the draw's place in submission order
         uint64_t ctxHash = 0; // of its context registers (the analysis thread)
@@ -8180,6 +8229,8 @@ void main() {
         DrawAnalysis* out = nullptr;
         bool fedCheck = false;          // LPN_ENGINE_FEED_CHECK: regVs/regPs are the registers' launches
         gcn::LaunchState regVs, regPs;
+        std::shared_ptr<const native::EngineSceneDraw> scene;
+        uint32_t sceneId = 0;
     };
     static constexpr size_t kAnalysisBatch = 32;
 
@@ -8212,8 +8263,8 @@ void main() {
     void resolveAhead(DrawAnalysis& a) {
         std::shared_lock lock(cacheMutex_);
         a.resEpoch = bufferEpoch_.load(std::memory_order_acquire);
-        resolveBuffers(a.vs, a.vsRes);
-        if (a.psm) resolveBuffers(a.ps, a.psRes);
+        resolveBuffers(a.readVs(), a.vsRes);
+        if (a.psm) resolveBuffers(a.readPs(), a.psRes);
         else a.psRes.clear();
     }
     void resolveBuffers(const gcn::Program& p, std::vector<BufRes>& out) {
@@ -8268,7 +8319,7 @@ void main() {
     // A worker's resolution of `p`'s buffers, if still good (see resolveAhead).
     const std::vector<BufRes>* aheadFor(const DrawAnalysis& a, const gcn::Program& p) const {
         if (!a.resEpoch || a.resEpoch != bufferEpoch_.load(std::memory_order_relaxed)) return nullptr;
-        const std::vector<BufRes>& r = &p == &a.vs ? a.vsRes : a.psRes;
+        const std::vector<BufRes>& r = &p == &a.readVs() ? a.vsRes : a.psRes;
         return r.size() == p.buffers.size() ? &r : nullptr;
     }
 
@@ -8279,11 +8330,11 @@ void main() {
             if (b[i].kind != DrawJob::kDraw || b[i - 1].kind != DrawJob::kDraw || !a.ok || !p.ok || a.vsm != p.vsm ||
                 a.psm != p.psm)
                 continue;
-            a.vsDiff.why = compareResources(a.vs, p.vs, a.vsDiff.moved, &a.vsDiff.images);
-            a.vsDiff.data = a.vsDiff.why < 0 ? int8_t(dataAlike(a.vs, p.vs)) : -1;
+            a.vsDiff.why = compareResources(a.readVs(), p.readVs(), a.vsDiff.moved, &a.vsDiff.images);
+            a.vsDiff.data = a.vsDiff.why < 0 ? int8_t(dataAlike(a.readVs(), p.readVs())) : -1;
             if (a.psm) {
-                a.psDiff.why = compareResources(a.ps, p.ps, a.psDiff.moved, &a.psDiff.images);
-                a.psDiff.data = a.psDiff.why < 0 ? int8_t(dataAlike(a.ps, p.ps)) : -1;
+                a.psDiff.why = compareResources(a.readPs(), p.readPs(), a.psDiff.moved, &a.psDiff.images);
+                a.psDiff.data = a.psDiff.why < 0 ? int8_t(dataAlike(a.readPs(), p.readPs())) : -1;
             } else {
                 a.psDiff = {-1, 0, 0, 1};
             }
@@ -8348,11 +8399,21 @@ void main() {
                 walks.erase(walks.begin() + ptrdiff_t(i--));
                 continue;
             }
+            // The last-launch memo only covers adjacent launches. A shape still holds its
+            // most recent launch even when another shader was used in between. Equality of
+            // pointers alone is insufficient across submissions: pointed-to memory can change.
+            for (const auto& shape : walks[i].shapes)
+                if (shape->dataSubmit == submit_ && sameLaunch(shape->prog.launch, l)) {
+                    ++c.prof.analysisHits;
+                    return shape.get();
+                }
             if (!gcn::replay(walks[i].shapes.front()->prog, l, c.read, r)) continue;
             if (i) std::rotate(walks.begin(), walks.begin() + ptrdiff_t(i), walks.begin() + ptrdiff_t(i) + 1);
             auto& shapes = walks.front().shapes;
             for (size_t j = 0; j < shapes.size(); ++j)
                 if (gcn::adopt(shapes[j]->prog, r)) {
+                    shapes[j]->drawPart.reset();
+                    shapes[j]->dataSubmit = submit_;
                     ++c.prof.analysisHits;
                     if (j) std::rotate(shapes.begin(), shapes.begin() + ptrdiff_t(j), shapes.begin() + ptrdiff_t(j) + 1);
                     return shapes.front().get();
@@ -8399,6 +8460,8 @@ void main() {
     CachedProgram* analyze(AnalysisCtx& c, CachedProgram& p, const gcn::LaunchState& l, uint32_t bindingBase) {
         ++c.prof.analyses;
         p.prog = gcn::analyze(l, c.read);
+        p.dataSubmit = submit_;
+        p.drawPart.reset();
         p.loads.reset();
         p.code.clear();
         for (const auto& [pc, in] : p.prog.code) {
@@ -8446,6 +8509,17 @@ void main() {
         to.buffers = from.buffers;
         to.images = from.images;
         to.warnings = from.warnings;
+    }
+
+    // CachedProgram is retargeted in place. A separate immutable snapshot lets every draw
+    // of this launch share its vectors safely through recording, cache eviction and uploads.
+    static std::shared_ptr<const gcn::Program> drawPartOf(CachedProgram& p) {
+        if (!p.drawPart) {
+            auto part = std::make_shared<gcn::Program>();
+            takeDrawPart(*part, p.prog);
+            p.drawPart = std::move(part);
+        }
+        return p.drawPart;
     }
 
     void prepareDispatch(const GpuRegs& r, DrawJob& j) {
@@ -8563,6 +8637,8 @@ void main() {
         static const bool check = getenv("LPN_ENGINE_FEED_CHECK") != nullptr;
         if (!why && check) j.fedCheck = true, j.regVs = j.vs, j.regPs = j.ps;
         if (!why) {
+            j.scene = ep;
+            j.sceneId = id;
             std::memcpy(j.vs.userData, vs, sizeof vs);
             if (j.hasPs) std::memcpy(j.ps.userData, ps, sizeof ps);
         }
@@ -8591,6 +8667,8 @@ void main() {
     } feedStats_;
     // On a worker: analyses one draw or dispatch into its DrawAnalysis.
     void runJob(AnalysisCtx& c, DrawJob& j) {
+        c.scene = j.scene;
+        c.sceneId = j.sceneId;
         DrawAnalysis& a = *j.out;
         a.nativeLoads = false;
         a.psLoads.reset(), a.vsLoads.reset();
@@ -8630,11 +8708,9 @@ void main() {
         a.vsc = vsc;
         a.ok = true;
         a.vsm = vsc->module;
-        takeDrawPart(a.vs, vsc->prog);
-        if (j.hasPs)
-            if (CachedProgram* psc = analyzed(c, j.ps, kPsBindingBase)) {
+        CachedProgram* psc = j.hasPs ? analyzed(c, j.ps, kPsBindingBase) : nullptr;
+        if (psc) {
                 a.psm = psc->module;
-                takeDrawPart(a.ps, psc->prog);
                 a.nativeLoads = psc->module && psc->module->nativeLoads.load(std::memory_order_relaxed);
                 if (a.nativeLoads) {
                     a.psLoads = loadsOf(*psc);
@@ -8643,7 +8719,15 @@ void main() {
                 a.repeat = a.repeat && c.memoHit;
                 a.psc = psc;
             }
-        if (j.fedCheck) feedCheck(snap[0], a.vs, "vs"), feedCheck(snap[1], a.ps, "ps");
+        if (a.nativeLoads) {
+            a.vsPart = drawPartOf(*vsc);
+            a.psPart = drawPartOf(*psc);
+        } else {
+            // Keep the existing reusable destination storage for translated-only launches.
+            takeDrawPart(a.vs, vsc->prog);
+            if (psc) takeDrawPart(a.ps, psc->prog);
+        }
+        if (j.fedCheck) feedCheck(snap[0], a.readVs(), "vs"), feedCheck(snap[1], a.readPs(), "ps");
         prefetchPipeline(c, j, a);
     }
     template <typename Snap> void feedCheck(const Snap& r, const gcn::Program& e, const char* stage) {
@@ -8720,8 +8804,8 @@ void main() {
         if (!c.prefetched.insert(seen).second) return;
         thread_local std::vector<VkDescriptorSetLayoutBinding> lb;
         lb.clear();
-        addBindings(lb, a.vs, 0, VK_SHADER_STAGE_VERTEX_BIT);
-        if (a.psm) addBindings(lb, a.ps, kPsBindingBase, VK_SHADER_STAGE_FRAGMENT_BIT);
+        addBindings(lb, a.readVs(), 0, VK_SHADER_STAGE_VERTEX_BIT);
+        if (a.psm) addBindings(lb, a.readPs(), kPsBindingBase, VK_SHADER_STAGE_FRAGMENT_BIT);
         std::string record = pipelineRecord(gs, a.vsm->name, a.psm ? a.psm->name : std::string(), lb);
         std::shared_ptr<BuiltPipeline> b;
         {
@@ -8752,6 +8836,7 @@ void main() {
 
     void dispatch(const DrawCall& d, const GpuRegs&, DrawAnalysis& a) {
         if (!a.ok) return;
+        a.materialize();
         gcn::Program& cs = a.vs;
         if (!ringFits(1 << 20)) flush();
         begin();
@@ -9005,6 +9090,9 @@ void main() {
         } else if (nativeOn_ && compareWith_.empty() && a.psm && a.psm->nativePass && nativeDraw(d, r, a)) {
             return; // on a recorder thread, in its segment
         }
+        // Native acceptance is now final. Only translated draws need mutable copies;
+        // compare and every native decline retain the complete original analysis.
+        a.materialize();
         const bool wasMergeable = R().lastMergeable_;
         R().lastMergeable_ = false;
         if (fastDraw(d, r, a, wasMergeable) || switchDraw(d, r, a)) return;
