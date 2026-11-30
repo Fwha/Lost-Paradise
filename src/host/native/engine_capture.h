@@ -24,6 +24,8 @@ class Module;
 
 namespace host::native {
 
+class Pass;
+
 // Before relocation.
 bool installEngineCapture(Module& eboot);
 
@@ -212,6 +214,9 @@ enum class MaterialWhy : uint32_t {
 constexpr size_t kMaterialWhyCount = size_t(MaterialWhy::count);
 struct EngineMaterial : EnginePrepass {
     uint32_t id = 0;
+    uint64_t decodeKey = 0; // content hash, computed once on the capture thread
+    Pass* pass = nullptr;
+    int role = 0;
     std::shared_ptr<const EngineSceneDraw> scene; // pins the feed's slot and generation
     MaterialWhy failure = MaterialWhy::capture;
     std::map<uint32_t, std::vector<uint32_t>> vsDescriptors, psDescriptors;
@@ -226,6 +231,7 @@ template<class T> class MaterialTable {
     bool sealed_ = false;
 public:
     void clear() { used_ = 0; sealed_ = false; }
+    T& value(size_t i) { return entries_[i].second; }
     auto begin() const { return entries_.begin(); }
     auto end() const { return entries_.begin() + used_; }
     auto find(uint32_t pc) const {
@@ -249,6 +255,7 @@ public:
     }
 };
 struct EngineMaterialRecord {
+    uint64_t planId = 0; // identifies the retained table/layout storage, never a pointer into the cache
     const EngineMaterial* source = nullptr; // pinned by the queue entry, never by callbacks
     const EngineSceneDraw* scene = nullptr;
     MaterialWhy failure = MaterialWhy::constants;
@@ -277,9 +284,13 @@ bool engineMaterialOrdered(const EngineMaterial&, const MaterialRead&, EngineMat
 void engineMaterialNote(MaterialWhy why);
 void engineMaterialBuildTime(uint64_t ns);
 void engineMaterialDecodeTime(uint64_t ns);
+void engineMaterialResolveCounts(uint64_t bufferHits, uint64_t bufferMisses,
+                                 uint64_t imageHits, uint64_t imageMisses);
 struct EngineMaterialProfile {
     uint64_t draws[kMaterialWhyCount] = {};
     uint64_t buildNs = 0, decodeNs = 0;
+    uint64_t decodeHits = 0, decodeMisses = 0, guardMisses = 0, readCalls = 0, readBytes = 0;
+    uint64_t bufferHits = 0, bufferMisses = 0, imageHits = 0, imageMisses = 0;
 };
 EngineMaterialProfile takeEngineMaterialProfile();
 

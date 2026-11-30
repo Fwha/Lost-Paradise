@@ -1028,6 +1028,70 @@ bool materialEnabled(const char* name) {
 std::mutex gMaterialMutex;
 std::vector<std::shared_ptr<const EngineMaterial>> gMaterials; // allocated only with either switch on
 std::atomic<uint64_t> gMaterialCounts[kMaterialWhyCount]{}, gMaterialNs{0}, gMaterialDecodeNs{0};
+std::atomic<uint64_t> gMaterialHits{0}, gMaterialMisses{0}, gMaterialGuardMisses{0};
+std::atomic<uint64_t> gMaterialReads{0}, gMaterialBytes{0};
+std::atomic<uint64_t> gMaterialBufferHits{0}, gMaterialBufferMisses{0};
+std::atomic<uint64_t> gMaterialImageHits{0}, gMaterialImageMisses{0};
+bool materialProfile() {
+    static const bool on = std::getenv("LPN_PROFILE") != nullptr;
+    return on;
+}
+// Hash words rather than bytes. Equality below is authoritative, including known masks and
+// symbolic table pointers. Never hash struct padding or keep a scene/ring slot pinned here.
+uint64_t materialKey(const EngineSceneDraw& scene) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    auto word = [&](uint64_t w) { h = (h ^ w) * 0x100000001b3ull; };
+    auto block = [&](const void* data, size_t bytes) {
+        const auto* p = static_cast<const uint8_t*>(data);
+        while (bytes >= 8) {
+            uint64_t w;
+            std::memcpy(&w,p,8);
+            word(w);
+            p += 8, bytes -= 8;
+        }
+        while (bytes--) word(*p++);
+    };
+    for (const auto* s : {&scene.vs,&scene.ps}) {
+        word(s->code), word(s->sgprKnown), word(s->fetchSgpr), word(s->pointerCount);
+        for (auto w : s->sgpr) word(w);
+        for (uint32_t i = 0; i < s->pointerCount; ++i)
+            word(s->pointers[i].sgpr), word(s->pointers[i].dword);
+        word(s->table.size());
+        block(s->table.data(),4*s->table.size());
+        block(s->tableKnown.data(),s->tableKnown.size());
+    }
+    // Aligned buffer addresses differ in high bits too; avalanche before selecting a set.
+    h = (h ^ (h >> 33))*0xff51afd7ed558ccdull;
+    h = (h ^ (h >> 33))*0xc4ceb9fe1a85ec53ull;
+    return h ^ (h >> 33);
+}
+bool materialStageEqual(const EngineStage& a, const EngineStage& b) {
+    if (a.code != b.code || a.sgprKnown != b.sgprKnown || a.fetchSgpr != b.fetchSgpr ||
+        a.pointerCount != b.pointerCount || a.ok != b.ok ||
+        !std::equal(std::begin(a.sgpr),std::end(a.sgpr),std::begin(b.sgpr)) ||
+        a.table != b.table || a.tableKnown != b.tableKnown) return false;
+    for (uint32_t i = 0; i < a.pointerCount; ++i)
+        if (a.pointers[i].sgpr != b.pointers[i].sgpr || a.pointers[i].dword != b.pointers[i].dword) return false;
+    return true;
+}
+struct MaterialCopy {
+    bool ps = false;
+    uint32_t pc = 0, data = 0, words = 0;
+    size_t index = 0, memory = 0, bytes = 0;
+    uint64_t address = 0;
+};
+struct MaterialTrace {
+    std::vector<MaterialCopy> copies;
+    std::vector<EngineMaterialRecord::Range> guards;
+    MaterialCopy* current = nullptr; // only recipe values vary without invalidating the plan
+};
+struct MaterialPlan {
+    uint64_t key = 0;
+    EngineStage vs, ps;
+    EngineMaterialRecord record;
+    std::vector<MaterialCopy> copies;
+    std::vector<EngineMaterialRecord::Range> guards;
+};
 
 // Match the analyser's V# address mask, bounded read and zero padding, rather than treating a
 // partially out-of-range scalar read as guest memory. Descriptor tables already passed through
@@ -1089,7 +1153,7 @@ bool materialFetch(uint64_t code, const EngineStage& stage, std::vector<EnginePr
     }
     return false;
 }
-template<class Record> bool materialDecode(Record& c, const MaterialRead& read) {
+template<class Record> bool materialDecode(Record& c, const MaterialRead& read, MaterialTrace* trace = nullptr) {
     const auto& vs = c.scene->vs;
     const auto& ps = c.scene->ps;
     if (!vs.ok || !ps.ok || !c.scene->attributes) return false;
@@ -1099,7 +1163,7 @@ template<class Record> bool materialDecode(Record& c, const MaterialRead& read) 
         !p.get(0,flags,4) || !materialWords(flags,0,&pf,1,read) ||
         !p.memory(12,0,sharp,4) || !materialWords(sharp,0xc,&mf,1,read)) return false;
     auto loads = [&](const auto& specs, const EngineStage& stage, auto& values, auto& descriptors,
-                     auto& data, auto& offsets) {
+                     auto& data, auto& offsets, bool psStage) {
         EngineScalars q(stage,&read);
         for (const MaterialLoad& l : specs) {
             const bool active = materialGate(l.gate,vf,pf,mf);
@@ -1109,14 +1173,20 @@ template<class Record> bool materialDecode(Record& c, const MaterialRead& read) 
             auto& value = values[l.pc];
             value.resize(l.n);
             std::fill(value.begin(),value.end(),0);
-            if (active && !materialWords(d,l.offset,value.data(),l.n,read)) return false;
+            if (trace) {
+                trace->copies.push_back({psStage,l.pc,uint32_t(data.size()),l.n});
+                trace->current = &trace->copies.back();
+            }
+            const bool ok = !active || materialWords(d,l.offset,value.data(),l.n,read);
+            if (trace) trace->current = nullptr;
+            if (!ok) return false;
             offsets[l.pc] = uint32_t(data.size());
             data.insert(data.end(),value.begin(),value.end());
         }
         return true;
     };
-    if (!loads(kMaterialVs,vs,c.vsLoads,c.vsDescriptors,c.vsData,c.vsOffsets) ||
-        !loads(kMaterialPs,ps,c.psLoads,c.psDescriptors,c.psData,c.psOffsets)) return false;
+    if (!loads(kMaterialVs,vs,c.vsLoads,c.vsDescriptors,c.vsData,c.vsOffsets,false) ||
+        !loads(kMaterialPs,ps,c.psLoads,c.psDescriptors,c.psData,c.psOffsets,true)) return false;
     // Every MIMG, including repeated offset samples. The scalar-controlled depth-edge block
     // has unresolved (zero) descriptors when it is only visited speculatively.
     struct Sample { uint32_t pc,t,s,tp,sp; bool depth = false; };
@@ -1157,6 +1227,9 @@ void captureMaterial(uint32_t id) {
     if (ps != "r_o1dst_m(vr)2ds.fxo" && ps.rfind("r_o1dst_m(vr)2ds.fxo +",0) != 0) return;
     auto c = std::make_shared<EngineMaterial>();
     c->id = id, c->scene = scene, c->psName = ps;
+    c->decodeKey = materialKey(*scene);
+    const auto claimed = claim(ps);
+    c->pass = claimed.pass, c->role = claimed.role;
     c->vsName = shaderNameAt(scene->vs.code,probeRead);
     c->count = scene->count, c->indexAddr = scene->indexAddr;
     c->failure = MaterialWhy::shaders;
@@ -1318,8 +1391,84 @@ bool EngineMaterialRecord::read(uint64_t address, void* out, size_t size) const 
     return true;
 }
 bool engineMaterialOrdered(const EngineMaterial& source, const MaterialRead& read, EngineMaterialRecord& c) {
-    c.source = &source, c.scene = source.scene.get();
-    c.count = source.count, c.indexAddr = source.indexAddr;
+    // Analysis-walker owned. Four ways keep neighbouring objects from evicting each other;
+    // records own their metadata, so eviction never invalidates queued recorder work.
+    struct Cache {
+        std::array<MaterialPlan,2048> plans;
+        std::array<uint64_t,2048> ages{};
+        uint64_t serial = 0, clock = 0;
+    };
+    static thread_local auto cache = std::make_unique<Cache>();
+    auto& plans = cache->plans;
+    auto& ages = cache->ages;
+    const size_t set = (source.decodeKey & (plans.size()/4-1))*4;
+    size_t slot = set;
+    bool hit = false;
+    for (size_t i = set; i < set+4; ++i) {
+        if (plans[i].record.planId && plans[i].key == source.decodeKey &&
+            materialStageEqual(plans[i].vs,source.scene->vs) &&
+            materialStageEqual(plans[i].ps,source.scene->ps)) {
+            slot = i, hit = true;
+            break;
+        }
+        if (ages[i] < ages[slot]) slot = i;
+    }
+    auto& plan = plans[slot];
+    const bool prof = materialProfile();
+    uint64_t calls = 0, bytesRead = 0;
+    struct ReadCounts {
+        bool on; uint64_t& calls; uint64_t& bytes;
+        ~ReadCounts() { if (on) { gMaterialReads += calls; gMaterialBytes += bytes; } }
+    } counts{prof,calls,bytesRead};
+    auto orderedRead = [&](uint64_t at, void* out, size_t bytes) {
+        if (prof) ++calls, bytesRead += bytes;
+        return read(at,out,bytes);
+    };
+    auto identify = [&] {
+        c.source = &source, c.scene = source.scene.get();
+        c.count = source.count, c.indexAddr = source.indexAddr;
+    };
+    identify();
+    if (source.failure != MaterialWhy::direct) {
+        c.planId = 0;
+        c.failure = source.failure;
+        return false;
+    }
+    if (hit) {
+        if (c.planId != plan.record.planId) c = plan.record;
+        identify();
+        c.failure = MaterialWhy::constants;
+        for (const auto& range : c.ranges)
+            if (!orderedRead(range.address,c.memory.data()+range.offset,range.size)) {
+                hit = false;
+                if (prof) ++gMaterialGuardMisses;
+                break; // a changed external descriptor may now point elsewhere; rebuild
+            }
+        // These are flags, external descriptor loads and every instruction/SMRD read of the
+        // fetch program. A pointer staying equal does not make its contents invariant.
+        for (const auto& guard : plan.guards)
+            if (hit && std::memcmp(c.memory.data()+guard.offset,
+                            plan.record.memory.data()+guard.offset,guard.size)) {
+                hit = false;
+                if (prof) ++gMaterialGuardMisses;
+                break;
+            }
+        if (hit) {
+            for (const auto& copy : plan.copies) {
+                auto& data = copy.ps ? c.psData : c.vsData;
+                auto& value = (copy.ps ? c.psLoads : c.vsLoads).value(copy.index);
+                std::fill(value.begin(),value.end(),0);
+                if (copy.bytes) std::memcpy(value.data(),c.memory.data()+copy.memory,copy.bytes);
+                std::memcpy(data.data()+copy.data,value.data(),4u*copy.words);
+            }
+            c.failure = MaterialWhy::direct;
+            ages[slot] = ++cache->clock;
+            if (prof) ++gMaterialHits;
+            return true;
+        }
+    }
+    if (prof) ++gMaterialMisses;
+    c.planId = 0;
     c.vsLoads.clear(), c.psLoads.clear();
     c.vsDescriptors.clear(), c.psDescriptors.clear();
     c.vsData.clear(), c.psData.clear();
@@ -1327,32 +1476,94 @@ bool engineMaterialOrdered(const EngineMaterial& source, const MaterialRead& rea
     c.vertex.clear(), c.images.clear();
     c.ranges.clear(), c.memory.clear();
     c.failure = MaterialWhy::constants;
-    if (source.failure != MaterialWhy::direct) {
-        c.failure = source.failure;
-        return false;
-    }
+    // Keep miss scratch as well: a moving flag or a table miss must not allocate a trace.
+    static thread_local MaterialTrace trace;
+    trace.copies.clear(), trace.guards.clear(), trace.current = nullptr;
     const MaterialRead snapshot = [&](uint64_t at, void* out, size_t bytes) {
-        if (!read(at,out,bytes)) return false;
+        if (bytes > UINT64_MAX-at || !orderedRead(at,out,bytes)) return false;
         c.ranges.push_back({at,c.memory.size(),bytes});
+        if (trace.current) trace.current->address = at, trace.current->bytes = bytes;
+        else trace.guards.push_back(c.ranges.back());
         const auto* p = static_cast<const uint8_t*>(out);
         c.memory.insert(c.memory.end(),p,p+bytes);
         return true;
     };
-    if (!materialDecode(c,snapshot)) return false;
+    if (!materialDecode(c,snapshot,&trace)) return false;
     c.vsLoads.seal(), c.psLoads.seal();
     c.vsDescriptors.seal(), c.psDescriptors.seal();
     c.vsOffsets.seal(), c.psOffsets.seal();
+    // Union exactly the bytes the successful decode used. No rounding to pages, bridging
+    // holes or reading whole buffers: out-of-bounds padding and fallbacks keep their meaning.
+    static thread_local std::vector<EngineMaterialRecord::Range> ranges;
+    static thread_local std::vector<uint8_t> memory;
+    ranges.assign(c.ranges.begin(),c.ranges.end());
+    std::sort(ranges.begin(),ranges.end(),[](const auto& a, const auto& b) { return a.address < b.address; });
+    size_t n = 0;
+    for (auto range : ranges) {
+        if (n && range.address <= ranges[n-1].address+ranges[n-1].size) {
+            auto& prev = ranges[n-1];
+            prev.size = size_t(std::max(prev.address+prev.size,range.address+range.size)-prev.address);
+        } else ranges[n++] = range;
+    }
+    ranges.resize(n);
+    size_t total = 0;
+    for (auto& range : ranges) {
+        range.offset = total;
+        total += range.size;
+    }
+    memory.resize(total);
+    for (const auto& range : ranges)
+        if (!c.read(range.address,memory.data()+range.offset,range.size)) return false;
+    auto offset = [&](uint64_t address) {
+        for (const auto& range : ranges)
+            if (address >= range.address && address-range.address < range.size)
+                return range.offset+size_t(address-range.address);
+        return size_t(0); // all nonempty reads above are members of the union
+    };
+    for (auto& copy : trace.copies) {
+        const auto& values = copy.ps ? c.psLoads : c.vsLoads;
+        copy.index = size_t(values.find(copy.pc)-values.begin());
+        if (copy.bytes) copy.memory = offset(copy.address);
+    }
+    for (auto& guard : trace.guards) guard.offset = offset(guard.address);
+    std::sort(trace.guards.begin(),trace.guards.end(),[](const auto& a, const auto& b) { return a.offset < b.offset; });
+    n = 0;
+    for (auto guard : trace.guards) {
+        if (n && guard.offset <= trace.guards[n-1].offset+trace.guards[n-1].size) {
+            auto& prev = trace.guards[n-1];
+            prev.size = std::max(prev.offset+prev.size,guard.offset+guard.size)-prev.offset;
+        } else trace.guards[n++] = guard;
+    }
+    trace.guards.resize(n);
+    c.ranges.swap(ranges), c.memory.swap(memory);
+    c.planId = ++cache->serial;
     c.failure = MaterialWhy::direct;
+    plan.key = source.decodeKey;
+    plan.vs = source.scene->vs, plan.ps = source.scene->ps;
+    plan.copies = trace.copies, plan.guards = trace.guards;
+    plan.record = c;
+    plan.record.source = nullptr, plan.record.scene = nullptr;
+    ages[slot] = ++cache->clock;
     return true;
 }
 void engineMaterialNote(MaterialWhy why) { ++gMaterialCounts[size_t(why)]; }
 void engineMaterialBuildTime(uint64_t ns) { gMaterialNs += ns; }
 void engineMaterialDecodeTime(uint64_t ns) { gMaterialDecodeNs += ns; }
+void engineMaterialResolveCounts(uint64_t bh, uint64_t bm, uint64_t ih, uint64_t im) {
+    if (!materialProfile()) return;
+    gMaterialBufferHits += bh, gMaterialBufferMisses += bm;
+    gMaterialImageHits += ih, gMaterialImageMisses += im;
+}
 EngineMaterialProfile takeEngineMaterialProfile() {
     EngineMaterialProfile p;
     for (size_t i = 0; i < kMaterialWhyCount; ++i) p.draws[i] = gMaterialCounts[i].exchange(0);
     p.buildNs = gMaterialNs.exchange(0);
     p.decodeNs = gMaterialDecodeNs.exchange(0);
+    p.decodeHits = gMaterialHits.exchange(0), p.decodeMisses = gMaterialMisses.exchange(0);
+    p.guardMisses = gMaterialGuardMisses.exchange(0);
+    p.readCalls = gMaterialReads.exchange(0), p.readBytes = gMaterialBytes.exchange(0);
+    p.bufferHits = gMaterialBufferHits.exchange(0), p.bufferMisses = gMaterialBufferMisses.exchange(0);
+    p.imageHits = gMaterialImageHits.exchange(0), p.imageMisses = gMaterialImageMisses.exchange(0);
     return p;
 }
 

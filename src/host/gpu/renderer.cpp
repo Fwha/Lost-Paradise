@@ -1609,6 +1609,9 @@ public:
             for (size_t i = 1; i < native::kMaterialWhyCount; ++i)
                 if (p.draws[i]) std::fprintf(stderr," %s=%.1f",why[i],p.draws[i]/n);
             std::fprintf(stderr,"\n");
+            std::fprintf(stderr,"[prof] engine material decode plan hit %.1f miss %.1f (guards %.1f), ordered reads %.1f / %.0f bytes; resolve reuse buffer %.1f/%.1f image+sampler %.1f/%.1f (hit/miss per frame)\n",
+                         p.decodeHits/n,p.decodeMisses/n,p.guardMisses/n,p.readCalls/n,p.readBytes/n,
+                         p.bufferHits/n,p.bufferMisses/n,p.imageHits/n,p.imageMisses/n);
         }
         std::fprintf(stderr, "[prof] t=%.1f VRAM copies %zu: %.1f allocations, %.2f evictions (%.1f freed, %.2f found none) per frame\n",
                      profile::seconds(), vram_.size(), R().prof_.vramAllocs / n, R().prof_.vramEvicts / n, R().prof_.vramFreed / n,
@@ -5821,6 +5824,11 @@ void main() {
     }
     bool engineMaterialBuild(const native::EngineMaterialRecord& c, const DrawRegs& r,
                              native::Draw& nd, Surface** written, Surface*& depthWritten) {
+        uint64_t bufferHits = 0, bufferMisses = 0, imageHits = 0, imageMisses = 0;
+        struct ResolveCounts {
+            uint64_t &bh, &bm, &ih, &im;
+            ~ResolveCounts() { native::engineMaterialResolveCounts(bh,bm,ih,im); }
+        } counts{bufferHits,bufferMisses,imageHits,imageMisses};
         nd.vsName = &c.source->vsName, nd.psName = &c.source->psName;
         nd.primitive = r.prim, nd.count = c.count, nd.instances = std::max(r.numInstances,1u);
         uint8_t swap[8] = {}, comps[8] = {};
@@ -5851,12 +5859,28 @@ void main() {
         // These schemas reserve all loads, including inactive zeros: offsets never vary.
         static const char vsLayout = 0, psLayout = 0;
         nd.vsId = &vsLayout, nd.psId = &psLayout;
+        size_t bufferSlot = 0;
         auto buffer = [&](uint64_t base, uint64_t bytes, native::Buffer& b) {
+            auto& memo = R().materialBuffers_[bufferSlot++];
+            if (memo.frame == frame_ && memo.base == base && memo.bytes == bytes &&
+                (!memo.v || (memo.v->size && memo.v->buf == memo.buffer.buffer &&
+                 !memo.v->dirty && !memo.v->gpuWritten && frame_ >= memo.v->hostUntil))) {
+                b = memo.buffer;
+                ++bufferHits;
+                return true;
+            }
+            ++bufferMisses;
             VkDeviceSize off = 0;
-            if (!vramBuffer(base,bytes,b.buffer,off) && !guestBuffer(base,bytes,b.buffer,off)) return false;
+            const bool copied = vramBuffer(base,bytes,b.buffer,off);
+            if (!copied && !guestBuffer(base,bytes,b.buffer,off)) return false;
             b.offset = off & ~(storageAlign_-1);
             b.byteOffset = uint32_t(off-b.offset);
             b.range = std::min<VkDeviceSize>(bytes+b.byteOffset,vk_.props.limits.maxStorageBufferRange);
+            // Eligible imports must keep visiting vramBuffer: another draw may promote them.
+            const bool eligible = vramOn_ && bytes >= kVramMin && bytes <= kVramMax && !(base%4) && !(bytes%4);
+            memo.frame = !R().abort_ && (copied || !eligible) ? frame_ : ~0ull;
+            memo.base = base, memo.bytes = bytes, memo.buffer = b;
+            memo.v = copied ? vram_.find({base,bytes})->second.get() : nullptr;
             return true;
         };
         for (const auto& in : c.vertex) {
@@ -5872,12 +5896,29 @@ void main() {
             nd.vertex.push_back(vb);
         }
         R().sampledSurfaces_.clear();
+        size_t imageSlot = 0;
         for (const auto& image : c.images) {
             gcn::ImageResource im{};
             std::memcpy(im.t,image.t,sizeof im.t);
             std::memcpy(im.s,image.s,sizeof im.s);
             im.pc = image.pc;
-            const ImageBinding b = resolveImage(im);
+            auto& memo = R().materialImages_[imageSlot++];
+            ImageBinding b;
+            if (!trace_ && memoHit(memo,im)) {
+                if (memo.sampled) R().sampledSurfaces_.push_back(memo.sampled);
+                if (memo.use) touch(*memo.use);
+                b = memo.b;
+                ++imageHits;
+            } else {
+                ++imageMisses;
+                b = resolveImage(im);
+                if (!R().abort_ && !trace_) {
+                    const size_t set = imageMemoSet(im);
+                    const ImageMemo* m = &imageMemos_[set];
+                    if (!memoHit(*m,im)) m = &imageMemos_[set+1];
+                    if (memoHit(*m,im)) memo = *m;
+                }
+            }
             native::Texture t;
             t.view = b.view, t.sampler = b.sampler;
             t.scale[0] = b.scale[0], t.scale[1] = b.scale[1];
@@ -5894,7 +5935,7 @@ void main() {
             native::engineMaterialNote(native::MaterialWhy::ring);
             return false;
         }
-        const native::Claim claim = native::claim(c.source->psName);
+        const native::Claim claim{c.source->pass,c.source->role};
         bool sharedTry = R().worker_;
         const auto start = std::chrono::steady_clock::now();
         struct Time {
@@ -7946,6 +7987,11 @@ void main() {
         uint64_t base = 0, size = 0;
         VramBuffer* v = nullptr;
     };
+    struct MaterialBufferMemo {
+        uint64_t base = 0, bytes = 0, frame = ~0ull;
+        VramBuffer* v = nullptr; // cleared alongside vramHits_ before an eviction can be observed
+        native::Buffer buffer;
+    };
     static constexpr size_t kVramHits = 512;
     static size_t vramHitIndex(uint64_t base, uint64_t size) { return (base / 64 ^ size * 0x9E3779B97F4A7C15ull >> 40) % kVramHits; }
     std::multimap<uint64_t, VramBuffer*> vramByBase_; // for overlap queries
@@ -8391,6 +8437,9 @@ void main() {
         rec0_.vramHits_.fill({}); // every thread's (m_ held exclusively: none is looking)
         pro_.vramHits_.fill({});
         for (auto& w : workerRecs_) w->vramHits_.fill({});
+        rec0_.materialBuffers_.fill({});
+        pro_.materialBuffers_.fill({});
+        for (auto& w : workerRecs_) w->materialBuffers_.fill({});
     }
 
     void bindResources(gcn::Program& p, uint32_t base, VkShaderStageFlags, std::vector<VkWriteDescriptorSet>& writes,
@@ -10766,6 +10815,8 @@ private:
         uint64_t fastUse_ = 0;
         GuestTexture* lastTexture_ = nullptr; // the one resolveImageUncached bound, if any
         uint64_t* boundUse_ = nullptr;        // that texture's lastUse (for the memo of its binding)
+        std::array<MaterialBufferMemo,8> materialBuffers_{}; // seven fetch inputs and index
+        std::array<ImageMemo,13> materialImages_; // one previous resolution per sample PC
         std::vector<native::VertexBuffer> materialVertex_;
         std::vector<native::Texture> materialTextures_;
         std::vector<std::unique_ptr<DrawAnalysis>> returned_; // used analyses to hand back
