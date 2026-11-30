@@ -589,6 +589,16 @@ constexpr size_t kMaxWalks = 8, kMaxShapes = 32;
 enum ProfSlot { kProfRenderer, kProfAnalyze, kProfShaderLookup, kProfTexRead, kProfTexUpload, kProfPipeline, kProfGpuWait, kProfBind, kProfLaunch, kProfAnalysisWait, kProfCount };
 constexpr const char* kProfNames[kProfCount] = {"renderer", "analyze", "shader-lookup", "tex-read", "tex-upload", "pipeline", "gpu-wait", "bind", "launch", "analysis-wait"};
 
+// First cache mutation needed by a shared attempt. Work times below are inclusive:
+// image resolution can include view creation, and VRAM checks can include imports.
+enum CacheCause { kCacheImport, kCacheView, kCacheColor, kCacheDepth, kCacheImage,
+                  kCacheWrite, kCacheVramNew, kCacheVramCheck, kCachePipeline,
+                  kCacheCamera, kCacheGpuWrite, kCacheMetadata, kCacheOther, kCacheCount };
+constexpr const char* kCacheNames[kCacheCount] = {
+    "import", "view", "color", "depth", "image", "surface-write", "vram-new",
+    "vram-check", "pipeline", "camera", "gpu-write", "metadata", "other"
+};
+
 struct Profiler {
     bool on = false;
     uint64_t ns[kProfCount] = {};
@@ -621,6 +631,11 @@ struct Profiler {
     uint64_t segments = 0, drains = 0, drainNs = 0, workerNs = 0, aheadNs = 0; // aheadNs: waits for the threads to catch up
     uint64_t sharedDraws = 0, sharedRetries = 0; // recorder threads' full draws looked up under a shared m_, and those that started over
     uint64_t drainWhy[4] = {}; // drains by cause: a sequential draw, a memory write, a CPU-copied DMA, frame end
+    uint64_t cacheMiss[kCacheCount] = {}, nativeMiss[kCacheCount] = {};
+    uint64_t cacheWork[kCacheCount] = {}, cacheWorkNs[kCacheCount] = {};
+    uint64_t exclusiveCauseNs[kCacheCount] = {}; // whole exclusive ownership, by initiating miss
+    uint64_t exclusiveNs[2] = {}, modeWaitNs[2] = {}; // other/native hold; exclusive/shared wait
+    uint64_t localImages = 0;
     uint64_t locks = 0, lockWaits = 0, lockNs = 0; // recorder threads taking m_, finding it held, waiting for it
     std::chrono::steady_clock::time_point windowStart = std::chrono::steady_clock::now();
 };
@@ -1529,6 +1544,19 @@ public:
                          R().prof_.drainWhy[0] / n, R().prof_.drainWhy[1] / n, R().prof_.drainWhy[2] / n, R().prof_.drainWhy[3] / n,
                          R().prof_.drainNs / 1e6 / n, R().prof_.aheadNs / 1e6 / n, R().prof_.locks / n, R().prof_.lockWaits / n,
                          R().prof_.lockNs / 1e6 / n, R().prof_.sharedDraws / n, R().prof_.sharedRetries / n);
+        if (recordThreads_) {
+            const Profiler& p = R().prof_;
+            std::fprintf(stderr, "[prof] t=%.1f recorder m_ exclusive hold other %.2f native %.2f ms; "
+                                 "wait exclusive %.2f shared %.2f ms; local image hits %.0f per frame\n",
+                         profile::seconds(), p.exclusiveNs[0] / 1e6 / n, p.exclusiveNs[1] / 1e6 / n,
+                         p.modeWaitNs[0] / 1e6 / n, p.modeWaitNs[1] / 1e6 / n, p.localImages / n);
+            for (size_t i = 0; i < kCacheCount; ++i)
+                if (p.cacheMiss[i] || p.cacheWork[i] || p.exclusiveCauseNs[i])
+                    std::fprintf(stderr, "[prof] t=%.1f recorder cache %s: first misses %.1f (native %.1f), "
+                                         "exclusive hold %.3f ms; work %.1f calls %.3f ms (inclusive) per frame\n",
+                                 profile::seconds(), kCacheNames[i], p.cacheMiss[i] / n, p.nativeMiss[i] / n,
+                                 p.exclusiveCauseNs[i] / 1e6 / n, p.cacheWork[i] / n, p.cacheWorkNs[i] / 1e6 / n);
+        }
         if (R().prof_.native[0] || R().prof_.native[1])
             std::fprintf(stderr, "[prof] t=%.1f native draws %.0f (%.0f declined, %.0f started over): building %.2f ms, recording %.2f ms, in all %.2f ms (summed) per frame\n",
                          profile::seconds(), R().prof_.native[0] / n, R().prof_.native[1] / n, R().prof_.native[2] / n,
@@ -2245,11 +2273,38 @@ private:
 
     // Under the shared lock (a recorder thread's draw), a lookup that would change a shared cache
     // flags the draw instead, which then starts over holding m_ exclusively. True when it did.
-    bool sharedMiss() {
-        if (!R().lockShared_) return false;
-        R().abort_ = true;
+    bool sharedMiss(CacheCause why = kCacheOther) {
+        Rec& x = R();
+        if (!x.lockShared_) return false;
+        if (!x.abort_) x.missCause_ = why;
+        if (!x.abort_ && x.prof_.on) { // one first cause per failed attempt, not per resource
+            ++x.prof_.cacheMiss[why];
+            if (x.nativeActive_) ++x.prof_.nativeMiss[why];
+        }
+        x.abort_ = true;
         return true;
     }
+    // Time actual mutation work while a recorder owns m_ exclusively, excluding acquisition.
+    // Capture the owner's profiler before Prologue temporarily switches R() to the upload Rec.
+    class CacheWork {
+    public:
+        CacheWork(Renderer& r, CacheCause why) : why_(why) {
+            Rec& x = r.R();
+            if (x.worker_ && x.locked_ && !x.lockShared_ && x.prof_.on) {
+                p_ = &x.prof_;
+                ++p_->cacheWork[why_];
+                start_ = std::chrono::steady_clock::now();
+            }
+        }
+        ~CacheWork() {
+            if (p_) p_->cacheWorkNs[why_] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - start_).count());
+        }
+    private:
+        CacheCause why_;
+        Profiler* p_ = nullptr;
+        std::chrono::steady_clock::time_point start_{};
+    };
     void warnOnce(const std::string& w) {
         std::lock_guard lock(warnMutex_); // the analysis and recorder threads both warn
         if (warned_.insert(w).second) std::fprintf(stderr, "[gpu] %s\n", w.c_str());
@@ -2535,7 +2590,8 @@ private:
                 return true;
             }
         }
-        if (sharedMiss()) return false; // a recorder thread's draw: recorded again with m_ held
+        if (sharedMiss(kCacheImport)) return false;
+        CacheWork work(*this, kCacheImport);
         if (adoptImports()) return guestBuffer(addr, size, buffer, offset); // the import thread may have it by now
         const uint64_t align = std::max<uint64_t>(vk_.hostPointerAlignment, 4096);
         Import im;
@@ -2682,7 +2738,8 @@ private:
                                         uint32_t(swz.b), uint32_t(swz.a), aspect, baseLevel << 8 | levelCount};
         auto it = img.views.find(k);
         if (it != img.views.end()) return it->second;
-        if (sharedMiss()) return VK_NULL_HANDLE;
+        if (sharedMiss(kCacheView)) return VK_NULL_HANDLE;
+        CacheWork work(*this, kCacheView);
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = img.image;
         vci.viewType = type;
@@ -2712,14 +2769,14 @@ private:
 
     Surface* colorSurface(uint64_t addr, uint32_t w, uint32_t h, VkFormat format, uint32_t bytes) {
         auto it = colors_.find(addr);
+        if (it != colors_.end() && it->second.img.width == w && it->second.img.height == h && it->second.elementBytes == bytes)
+            return touch(it->second.lastUse), &it->second;
+        if (sharedMiss(kCacheColor)) return nullptr;
+        CacheWork work(*this, kCacheColor);
         if (it != colors_.end()) {
-            Surface& s = it->second;
-            if (s.img.width == w && s.img.height == h && s.elementBytes == bytes) return touch(s.lastUse), &s;
-            if (sharedMiss()) return nullptr;
-            destroyImage(s.img);
+            destroyImage(it->second.img);
             colors_.erase(it);
         }
-        if (sharedMiss()) return nullptr;
         Surface s;
         s.elementBytes = bytes;
         if (!createImage(s.img, format,
@@ -2739,14 +2796,14 @@ private:
 
     Surface* depthSurface(uint64_t addr, uint32_t w, uint32_t h, VkFormat format) {
         auto it = depths_.find(addr);
+        if (it != depths_.end() && it->second.img.width == w && it->second.img.height == h && it->second.img.format == format)
+            return touch(it->second.lastUse), &it->second;
+        if (sharedMiss(kCacheDepth)) return nullptr;
+        CacheWork work(*this, kCacheDepth);
         if (it != depths_.end()) {
-            Surface& s = it->second;
-            if (s.img.width == w && s.img.height == h && s.img.format == format) return touch(s.lastUse), &s;
-            if (sharedMiss()) return nullptr;
-            destroyImage(s.img);
+            destroyImage(it->second.img);
             depths_.erase(it);
         }
-        if (sharedMiss()) return nullptr;
         Surface s;
         s.depth = true;
         s.elementBytes = format == VK_FORMAT_D16_UNORM ? 2 : 4;
@@ -3336,7 +3393,8 @@ private:
         key.assign(reinterpret_cast<const char*>(&s), sizeof(s));
         auto it = pipelines_.find(key);
         if (it != pipelines_.end()) return it->second;
-        if (sharedMiss()) return VK_NULL_HANDLE;
+        if (sharedMiss(kCachePipeline)) return VK_NULL_HANDLE;
+        CacheWork work(*this, kCachePipeline);
         if (!vs->module || (ps && !ps->module)) return pipelines_[key] = VK_NULL_HANDLE;
         GraphicsState c = s;
         c.vs = c.ps = 0;
@@ -4830,7 +4888,8 @@ private:
         // target was bound in its place. Once a frame per target.
         const bool again = s.writtenFrame == frame_;
         if (again && !s.cpuOwned && !(s.writtenBack && s.memSample)) return;
-        if (sharedMiss()) return;
+        if (sharedMiss(kCacheWrite)) return;
+        CacheWork work(*this, kCacheWrite);
         if (!again || s.writtenBack) s.memSample = s.writtenBack || !s.memBytes ? 0 : sampleHash(s.addr, s.memBytes);
         s.writtenFrame = frame_;
         if (s.cpuOwned) ++imageGen_, ++R().prof_.imageGens; // sampled as a render target again, not from memory
@@ -4915,23 +4974,39 @@ private:
         return true;
     }
     ImageBinding resolveImage(const gcn::ImageResource& t) {
+        // Private memo copies survive collisions in the shared two-way table. Still under m_:
+        // frame_, imageGen_, and the pointed-to lastUse remain protected by that lock.
+        // Never cache storage/trace resolutions: those have required side effects.
+        const size_t set = imageMemoSet(t);
+        ImageMemo& local = R().imageHits_[set / 2 % Rec::kLocalImages];
+        if (!t.storage && !trace_ && memoHit(local, t)) {
+            if (local.sampled) R().sampledSurfaces_.push_back(local.sampled);
+            if (local.use) touch(*local.use);
+            if (R().prof_.on) ++R().prof_.localImages;
+            return local.b;
+        }
         if (R().lockShared_) { // read only: a hit, or the draw starts over
-            if (t.storage || trace_) return sharedMiss(), ImageBinding{};
-            const size_t set = imageMemoSet(t);
+            if (t.storage || trace_) return sharedMiss(kCacheImage), ImageBinding{};
             const ImageMemo* m = &imageMemos_[set + 1];
             if (!memoHit(*m, t)) m = &imageMemos_[set];
-            if (!memoHit(*m, t)) return sharedMiss(), ImageBinding{};
+            if (!memoHit(*m, t)) return sharedMiss(kCacheImage), ImageBinding{};
             if (m->sampled) R().sampledSurfaces_.push_back(m->sampled);
             if (m->use) touch(*m->use);
+            local = *m;
             return m->b;
         }
-        if (t.storage || trace_) return resolveImageUncached(t); // storage: marks the target written
+        if (t.storage || trace_) {
+            CacheWork work(*this, kCacheImage);
+            return resolveImageUncached(t); // storage: marks the target written
+        }
         ImageMemo& m = imageMemo(t);
         if (memoHit(m, t)) {
             if (m.sampled) R().sampledSurfaces_.push_back(m.sampled);
             if (m.use) touch(*m.use);
+            local = m;
             return m.b;
         }
+        CacheWork work(*this, kCacheImage);
         const size_t before = R().sampledSurfaces_.size();
         ++R().prof_.imageMisses;
         R().lastTexture_ = nullptr;
@@ -4947,6 +5022,7 @@ private:
         m.sampled = R().sampledSurfaces_.size() > before ? R().sampledSurfaces_.back() : VK_NULL_HANDLE;
         // A settled texture's binding holds until the sweep finds it changed (which moves imageGen_).
         m.persist = !m.sampled && R().lastTexture_ && R().lastTexture_->settled;
+        local = m;
         return b;
     }
     ImageBinding resolveImageUncached(const gcn::ImageResource& t) {
@@ -5104,7 +5180,8 @@ private:
     };
 
     void captureCamera(const gcn::Program& vs, const DrawRegs& r) {
-        if (sharedMiss()) return;
+        if (sharedMiss(kCacheCamera)) return;
+        CacheWork work(*this, kCacheCamera);
         if (++camTries_ > 8) return; // shaders of another layout: not this frame
         const uint64_t table = vs.launch.userData[12] | uint64_t(vs.launch.userData[13]) << 32;
         uint32_t sharp[4];
@@ -5420,6 +5497,7 @@ void main() {
         // On a recorder thread its segment's ring must hold the draw's data (flushing is not
         // possible there; the translated path takes it then).
         if (R().worker_ && !ringFits(1 << 12)) return false;
+        R().nativeActive_ = true;
         using Clock = std::chrono::steady_clock;
         const bool prof = R().prof_.on;
         const Clock::time_point t0 = prof ? Clock::now() : Clock::time_point{};
@@ -5427,6 +5505,7 @@ void main() {
         struct Note { // LPN_PROFILE: the draw's times, however it ends
             Renderer& r; bool prof; Clock::time_point t0; Clock::time_point& t1; bool drawn = false;
             ~Note() {
+                r.R().nativeActive_ = false;
                 if (!prof) return;
                 const auto t2 = Clock::now();
                 auto& p = r.R().prof_;
@@ -5438,13 +5517,12 @@ void main() {
                 p.native[5] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t0).count());
             }
         } note{*this, prof, t0, t1};
-        // As the translated path: the caches looked up holding m_ shared, started over holding it
-        // exclusively when one would change (sharedMiss sets abort_). The surfaces are marked
-        // written before anything is recorded, so a start over records nothing twice.
+        // Cache resolution/marking only. A miss rebuilds exclusively; no pass commands have
+        // been recorded yet. Do not carry m_ into a native pass's own mutexes or pipeline builds.
         bool sharedTry = R().worker_;
     retry:
         R().abort_ = false;
-        WLock wl(*this, sharedTry);
+        WLock wl(*this, sharedTry, R().missCause_);
         native::Draw nd;
         Surface* written[8]{};
         Surface* depthWritten = nullptr;
@@ -5465,13 +5543,22 @@ void main() {
         if (prof) t1 = Clock::now();
         if (!R().worker_ && !ringFits(1 << 12)) flush();
         begin();
+        const VkImage wroteDepth = depthWritten ? depthWritten->img.image : VK_NULL_HANDLE;
+        // nd owns handle/value snapshots; its callbacks read this draw's retained analysis.
+        // Never dereference Surface* after unlocking: another worker can replace a map entry.
+        // Vulkan objects retired by a worker go through afterFlush_/lateFree_ and cannot be
+        // destroyed until the outstanding segments have executed. Main-thread mutations that
+        // retire resources drain segments first. The segment also owns its upload ring, command
+        // buffer and pass/barrier state. Native passes protect their own caches (and shader()
+        // has nativeModulesMutex_), so recording needs no renderer cache lock.
+        wl.unlock();
         NativeGpu gpu(*this);
         if (!a.psm->nativePass->draw(a.psm->nativeRole, nd, gpu)) return false; // the passes guard their own state
         std::vector<VkImage>& wrote = R().nativeWrote_;
         wrote.clear();
         for (uint32_t i = 0; i < nd.colorCount; ++i)
             if (nd.color[i].image && ((nd.writeMask >> (4 * i)) & 0xF)) wrote.push_back(nd.color[i].image);
-        if (depthWritten) wrote.push_back(depthWritten->img.image);
+        if (wroteDepth) wrote.push_back(wroteDepth);
         nativeDrawn(nullptr, nullptr, &wrote); // the surfaces are marked above
         note.drawn = true;
         return true;
@@ -5508,11 +5595,12 @@ void main() {
         nd.psName = a.psm->gameName;
         nd.primitive = r.prim;
         nd.count = d.count;
-        if (!nativeTargets(r, a.ps.launch.colorSwap, a.ps.launch.colorComps, nd, written, depthWritten)) return false;
+        if (!nativeTargets(r, a.ps.launch.colorSwap, a.ps.launch.colorComps, nd, written, depthWritten) || R().abort_) return false;
         R().sampledSurfaces_.clear(); // filled by resolveImage: render targets the draw samples
         for (const gcn::ImageResource& im : a.ps.images) {
             if (im.storage) return false;
             const ImageBinding b = resolveImage(im);
+            if (R().abort_) return false;
             native::Texture t;
             t.view = b.view, t.sampler = b.sampler;
             t.scale[0] = b.scale[0], t.scale[1] = b.scale[1];
@@ -5523,6 +5611,7 @@ void main() {
         for (const gcn::ImageResource& im : a.vs.images) {
             if (im.storage) return false;
             const ImageBinding b = resolveImage(im);
+            if (R().abort_) return false;
             native::Texture t;
             t.view = b.view, t.sampler = b.sampler;
             t.scale[0] = b.scale[0], t.scale[1] = b.scale[1];
@@ -5564,7 +5653,9 @@ void main() {
         // The vertex shader's buffers, as bindBuffer resolves them (without the per-draw words).
         auto buffer = [&](uint64_t base, uint64_t size, native::Buffer& out) {
             VkDeviceSize off = 0;
-            if (!vramBuffer(base, size, out.buffer, off) && !guestBuffer(base, size, out.buffer, off)) return false;
+            const bool copied = vramBuffer(base, size, out.buffer, off);
+            if (R().abort_) return false;
+            if (!copied && !guestBuffer(base, size, out.buffer, off)) return false;
             out.offset = off & ~(storageAlign_ - 1);
             out.byteOffset = uint32_t(off - out.offset);
             out.range = std::min<VkDeviceSize>(size + out.byteOffset, vk_.props.limits.maxStorageBufferRange);
@@ -5754,7 +5845,7 @@ void main() {
         bool sharedTry = R().worker_;
     retry:
         R().abort_ = false;
-        WLock wl(*this, sharedTry);
+        WLock wl(*this, sharedTry, R().missCause_);
         auto again = [&] {
             if (!R().abort_) return false;
             wl.unlock();
@@ -5891,7 +5982,7 @@ void main() {
         bool sharedTry = R().worker_;
     retry:
         R().abort_ = false;
-        WLock wl(*this, sharedTry);
+        WLock wl(*this, sharedTry, R().missCause_);
         auto again = [&] {
             if (!R().abort_) return false;
             wl.unlock();
@@ -6203,7 +6294,7 @@ void main() {
         bool sharedTry = R().worker_;
     retry:
         R().abort_ = false;
-        WLock wl(*this, sharedTry);
+        WLock wl(*this, sharedTry, R().missCause_);
         if (!a.ok || !a.psm || !a.psm->nativePass || !nativeBuild(d, gr, a, nd, written, depthWritten)) {
             if (R().abort_) {
                 wl.unlock();
@@ -7400,7 +7491,8 @@ void main() {
         const uint64_t end = addr + size;
         auto it = gpuWrittenRanges_.upper_bound(addr);
         if (it != gpuWrittenRanges_.begin() && std::prev(it)->second >= end) return; // known
-        if (sharedMiss()) return;
+        if (sharedMiss(kCacheGpuWrite)) return;
+        CacheWork work(*this, kCacheGpuWrite);
         uint64_t lo = addr, hi = end;
         if (it != gpuWrittenRanges_.begin() && std::prev(it)->second >= lo) --it;
         while (it != gpuWrittenRanges_.end() && it->first <= hi) {
@@ -7458,14 +7550,14 @@ void main() {
                 std::lock_guard lock(candMutex_);
                 auto [cand, fresh] = vramCandidates_.try_emplace({base, size}, frame_);
                 if (fresh || cand->second == frame_) return false;
-                return !sharedMiss(); // a copy to make
+                return !sharedMiss(kCacheVramNew); // a copy to make
             }
             VramBuffer& v = *vp;
-            if (!v.size) return !sharedMiss();
+            if (!v.size) return !sharedMiss(kCacheVramNew);
             if (v.gpuWritten || frame_ < v.hostUntil) return false;
             const bool settled = v.settled.load(std::memory_order_relaxed);
             const bool skip = frame_ - v.changedFrame >= 600 && (frame_ + v.phase) % 4 != 0; // as below
-            if (!v.buf || v.dirty || (v.checkedFrame != frame_ && !settled && !skip)) return !sharedMiss();
+            if (!v.buf || v.dirty || (v.checkedFrame != frame_ && !settled && !skip)) return !sharedMiss(kCacheVramCheck);
             if (v.lastUse != frame_) std::atomic_ref(v.lastUse).store(frame_, std::memory_order_relaxed);
             out = v.buf;
             off = 0;
@@ -7487,6 +7579,7 @@ void main() {
             if (gpuWritten(base, size)) return false;
             auto [cand, fresh] = vramCandidates_.try_emplace({base, size}, frame_);
             if (fresh || cand->second == frame_) return false;
+            CacheWork work(*this, kCacheVramNew);
             vramCandidates_.erase(cand);
             VkBuffer imported;
             VkDeviceSize at;
@@ -7498,6 +7591,7 @@ void main() {
         }
         VramBuffer& v = *vp;
         if (!v.size) {
+            CacheWork work(*this, kCacheVramNew);
             v.base = base, v.size = size, v.phase = uint32_t(vramCount_++ % 8);
             v.gpuWritten = gpuWritten(base, size);
             vramByBase_.emplace(base, vp);
@@ -7511,6 +7605,7 @@ void main() {
         if (v.checkedFrame != frame_ && !v.dirty && v.buf && frame_ - v.changedFrame >= 600 && (frame_ + v.phase) % 4 != 0)
             v.checkedFrame = frame_;
         if (v.checkedFrame != frame_ || v.dirty) {
+            CacheWork work(*this, kCacheVramCheck);
             v.checkedFrame = frame_;
             const uint64_t smp = importedSample(base, size);
             bool changed = v.dirty || (v.buf && smp != v.sample);
@@ -8681,9 +8776,10 @@ void main() {
             if (it != metadata_.end() && it->second.surface == surface && it->second.depth == depth &&
                 it->second.clear[0] == c0 && it->second.clear[1] == c1)
                 return;
-            sharedMiss();
+            sharedMiss(kCacheMetadata);
             return;
         }
+        CacheWork work(*this, kCacheMetadata);
         Metadata& m = metadata_[meta];
         m.surface = surface;
         m.depth = depth;
@@ -8849,7 +8945,7 @@ void main() {
         bool sharedTry = R().worker_;
     retry:
         R().abort_ = false;
-        WLock wl(*this, sharedTry);
+        WLock wl(*this, sharedTry, R().missCause_);
         auto again = [&] { // true: start over exclusively
             if (!R().abort_) return false;
             wl.unlock();
@@ -9366,7 +9462,7 @@ void main() {
             R().abort_ = false;
             std::swap(slot->prev->vs.data, a.vs.data);
             if (a.psm) std::swap(slot->prev->ps.data, a.ps.data);
-            WLock wx(*this);
+            WLock wx(*this, false, R().missCause_);
             bind(a.vs, slot->prev->vs, moved, 0);
             if (a.psm) bind(a.ps, slot->prev->ps, psMoved, kPsBindingBase);
         }
@@ -9520,7 +9616,7 @@ void main() {
         if (R().abort_) { // a buffer needed a cache change: bound again holding m_
             R().abort_ = false;
             bufs.resize(bufsBefore), writes.resize(writesBefore), imgs.resize(imgsBefore);
-            WLock wx(*this);
+            WLock wx(*this, false, R().missCause_);
             rebindAll();
         }
         auto data = [&](gcn::Program& p, gcn::Program& bound, uint32_t base, int alike, bool rebound) {
@@ -10200,6 +10296,10 @@ private:
         // queued for the command thread), into a secondary command buffer; it never flushes.
         bool immediate_ = false, worker_ = false;
         bool locked_ = false, lockShared_ = false; // holds m_, shared (see WLock)
+        CacheCause missCause_ = kCacheOther;
+        bool nativeActive_ = false; // this Rec is inside nativeDraw (profiling only)
+        static constexpr size_t kLocalImages = 512;
+        std::array<ImageMemo, kLocalImages> imageHits_{};
         bool abort_ = false; // a full draw under the shared lock met a cache it would change (see sharedMiss)
         std::array<VramHit, kVramHits> vramHits_{}; // the copies last found (see vramBuffer); cleared when one is freed
         std::array<const Import*, kImportHits> importHits_{}; // the imports last found (see guestBuffer)
@@ -10513,6 +10613,11 @@ private:
         };
         add(a.ns, b.ns), add(a.passWhy, b.passWhy), a.nativePasses += std::exchange(b.nativePasses, 0), add(a.native, b.native), add(a.feedbackOn, b.feedbackOn), add(a.missWhy, b.missWhy);
         add(a.missUser, b.missUser), add(a.fastMiss, b.fastMiss), add(a.fastKind, b.fastKind), add(a.fastRes, b.fastRes);
+        add(a.cacheMiss, b.cacheMiss), add(a.nativeMiss, b.nativeMiss);
+        add(a.cacheWork, b.cacheWork), add(a.cacheWorkNs, b.cacheWorkNs);
+        add(a.exclusiveCauseNs, b.exclusiveCauseNs);
+        add(a.exclusiveNs, b.exclusiveNs), add(a.modeWaitNs, b.modeWaitNs);
+        a.localImages += std::exchange(b.localImages, 0);
         add(a.switchMiss, b.switchMiss), add(a.drainWhy, b.drainWhy), add(a.passBySize, b.passBySize), add(a.drawsBySize, b.drawsBySize);
         for (uint64_t Profiler::*f : {&Profiler::fastMoved, &Profiler::fastImages, &Profiler::diffsTaken, &Profiler::fastSwitches,
                                       &Profiler::mergeable, &Profiler::mergeRuns, &Profiler::depthJoins, &Profiler::depthOnly,
@@ -10594,7 +10699,8 @@ private:
     // On a recorder thread: holds m_ (the caches), unless already held.
     class WLock {
     public:
-        explicit WLock(Renderer& r, bool shared = false) : shared_(shared) {
+        explicit WLock(Renderer& r, bool shared = false, CacheCause cause = kCacheOther)
+            : shared_(shared), cause_(cause) {
             Rec& x = r.R();
             if (!x.worker_ || x.locked_) return;
             m_ = &r.m_;
@@ -10612,15 +10718,28 @@ private:
                         break;
                     }
                 ++x.prof_.lockWaits;
-                if (x.prof_.on)
-                    x.prof_.lockNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+                if (x.prof_.on) {
+                    const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+                    x.prof_.lockNs += ns;
+                    x.prof_.modeWaitNs[shared_ ? 1 : 0] += ns;
+                }
             }
             x.locked_ = true;
             x.lockShared_ = shared_;
             rec_ = &x;
+            if (!shared_ && x.prof_.on) {
+                native_ = x.nativeActive_;
+                start_ = std::chrono::steady_clock::now();
+            }
         }
         void unlock() {
             if (!rec_) return;
+            if (!shared_ && rec_->prof_.on) {
+                const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - start_).count());
+                rec_->prof_.exclusiveNs[native_ ? 1 : 0] += ns;
+                rec_->prof_.exclusiveCauseNs[cause_] += ns;
+            }
             rec_->locked_ = rec_->lockShared_ = false;
             shared_ ? m_->unlock_shared() : m_->unlock();
             rec_ = nullptr;
@@ -10629,7 +10748,9 @@ private:
         bool shared() const { return rec_ && shared_; }
 
     private:
-        bool shared_;
+        bool shared_, native_ = false;
+        CacheCause cause_;
+        std::chrono::steady_clock::time_point start_{};
         std::shared_mutex* m_ = nullptr;
         Rec* rec_ = nullptr;
     };
