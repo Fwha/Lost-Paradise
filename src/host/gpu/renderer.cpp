@@ -4533,6 +4533,7 @@ private:
         std::array<uint32_t, 7> key{s[0], s[1], s[2], s[3], compare, userAniso, std::bit_cast<uint32_t>(upLodBias_)};
         auto it = samplers_.find(key);
         if (it != samplers_.end()) return it->second;
+        if (sharedMiss(kCacheImage)) return VK_NULL_HANDLE;
         auto wrap = [](uint32_t m) {
             switch (m) {
             case 0: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -4617,6 +4618,7 @@ private:
         const uint32_t key = uint32_t(type) * 16 + uint32_t(kind == 'u') * 2 + uint32_t(kind == 'i') * 4 + storage;
         auto it = dummies_.find(key);
         if (it != dummies_.end()) return it->second;
+        if (sharedMiss(kCacheImage)) return VK_NULL_HANDLE;
         const VkFormat f = kind == 'u' ? VK_FORMAT_R32G32B32A32_UINT : kind == 'i' ? VK_FORMAT_R32G32B32A32_SINT
                                                                                     : VK_FORMAT_R8G8B8A8_UNORM;
         auto img = std::make_unique<Image>();
@@ -4631,6 +4633,7 @@ private:
 
     VkImageView dummyDepthView() {
         if (dummyDepth_) return dummyDepth_;
+        if (sharedMiss(kCacheImage)) return VK_NULL_HANDLE;
         auto img = std::make_unique<Image>();
         createImage(*img, VK_FORMAT_D32_SFLOAT, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, true);
         dummyDepth_ = view(*img, VK_FORMAT_D32_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, kIdentity);
@@ -4672,7 +4675,20 @@ private:
         const uint32_t ep = bc ? (pitchPx + 3) / 4 : pitchPx;
         const uint32_t layers = t.type() == 11 ? 6 : (t.type() == 13 || t.type() == 10) ? t.lastArray() + 1 : 1;
         const uint32_t slices = t.type() == 10 ? t.depth() : layers;
-        GuestTexture& tex = textures_[{t.t[0], t.t[1], t.t[2], t.t[3] & ~0xFFFu, t.t[4], t.t[5]}];
+        const std::array<uint32_t, 6> key{t.t[0], t.t[1], t.t[2], t.t[3] & ~0xFFFu, t.t[4], t.t[5]};
+        if (R().lockShared_) {
+            auto it = textures_.find(key);
+            // A memo collision (or a second sampler for this texture) is not a freshness
+            // miss. Only reuse a check already completed this frame; first-touch hashing,
+            // async-result consumption and uploads still require exclusive ownership.
+            // m_ keeps the entry alive; lastUse is the only shared write, via atomic_ref.
+            if (it == textures_.end() || !it->second.img.image || it->second.checkedFrame != frame_)
+                return sharedMiss(kCacheImage), nullptr;
+            touch(it->second.lastUse);
+            R().lastTexture_ = &it->second;
+            return &it->second;
+        }
+        GuestTexture& tex = textures_[key];
         tex.lastUse = frame_;
         if (tex.img.image && tex.checkedFrame == frame_) {
             R().lastTexture_ = &tex;
@@ -4903,8 +4919,37 @@ private:
             return false;
         }
         if (s.cpuOwned) return true;
-        if (frame_ < s.writtenFrame + 2 || s.checkedFrame == frame_) return false; // once a frame
-        s.checkedFrame = frame_;
+        std::atomic_ref<uint64_t> checked(s.checkedFrame);
+        if (frame_ < s.writtenFrame + 2 || checked.load(std::memory_order_acquire) == frame_) return false;
+        if (R().lockShared_) {
+            // Unchanged surface freshness can be established without restarting the draw.
+            // m_ keeps the surface and its baseline immutable. Only checkedFrame is written
+            // under shared ownership, always through atomic_ref. Serialize this one check
+            // so concurrent readers retain the existing once-per-frame sampling rule.
+            // A changed/missing baseline or a due diagnostic still goes through the original
+            // exclusive path; never publish "checked" before that mutation has completed.
+            constexpr uint64_t checking = ~0ull - 1;
+            for (;;) {
+                uint64_t seen = checked.load(std::memory_order_acquire);
+                if (seen == frame_) return false;
+                if (seen == checking) {
+                    checked.wait(checking, std::memory_order_acquire);
+                    continue;
+                }
+                if (!s.memSample || (frame_ > s.writtenFrame + 30 && s.loggedFrame != s.writtenFrame))
+                    return sharedMiss(kCacheImage), false;
+                if (!checked.compare_exchange_weak(seen, checking, std::memory_order_acq_rel)) continue;
+                const uint64_t sample = s.writtenBack || !s.memBytes
+                                            ? sampleHash(t.base(), size_t(t.pitch()) * t.height() * s.elementBytes)
+                                            : sampleHash(s.addr, s.memBytes);
+                const bool changed = sample && sample != s.memSample;
+                checked.store(changed ? seen : frame_, std::memory_order_release);
+                checked.notify_all();
+                if (changed) sharedMiss(kCacheImage);
+                return false;
+            }
+        }
+        checked.store(frame_, std::memory_order_relaxed);
         const uint64_t sample = s.writtenBack || !s.memBytes
                                     ? sampleHash(t.base(), size_t(t.pitch()) * t.height() * s.elementBytes)
                                     : sampleHash(s.addr, s.memBytes);
@@ -4985,11 +5030,33 @@ private:
             if (R().prof_.on) ++R().prof_.localImages;
             return local.b;
         }
-        if (R().lockShared_) { // read only: a hit, or the draw starts over
+        if (R().lockShared_) { // shared memos are read only; reconstructed hits stay private
             if (t.storage || trace_) return sharedMiss(kCacheImage), ImageBinding{};
             const ImageMemo* m = &imageMemos_[set + 1];
             if (!memoHit(*m, t)) m = &imageMemos_[set];
-            if (!memoHit(*m, t)) return sharedMiss(kCacheImage), ImageBinding{};
+            if (!memoHit(*m, t)) {
+                // The small shared memo table is only an accelerator. A stale frame or
+                // a displaced way need not restart a whole native draw: look up existing
+                // resources and perform only freshness checks safe under shared ownership.
+                // m_ protects maps and lifetimes; writes are private to this Rec, apart from
+                // atomic use/check stamps. Never publish a partially resolved binding.
+                const size_t before = R().sampledSurfaces_.size();
+                R().lastTexture_ = nullptr;
+                R().boundUse_ = nullptr;
+                const ImageBinding b = resolveImageUncached(t);
+                if (R().abort_) return ImageBinding{};
+                std::copy(t.t, t.t + 8, local.t);
+                std::copy(t.s, t.s + 4, local.s);
+                local.compare = t.compare;
+                local.frame = frame_;
+                local.gen = imageGen_;
+                local.b = b;
+                local.use = R().boundUse_;
+                local.sampled = R().sampledSurfaces_.size() > before ? R().sampledSurfaces_.back() : VK_NULL_HANDLE;
+                // This path proved freshness only for this frame, not for future frames.
+                local.persist = false;
+                return b;
+            }
             if (m->sampled) R().sampledSurfaces_.push_back(m->sampled);
             if (m->use) touch(*m->use);
             local = *m;
@@ -5031,6 +5098,7 @@ private:
         const uint32_t nf = t.numFormat();
         const char kind = nf == 4 ? 'u' : nf == 5 ? 'i' : 'f';
         if (!t.storage) b.sampler = sampler(t.s, t.compare);
+        if (R().abort_) return b;
         const uint64_t addr = t.base();
         VkFormat format = textureFormat(t.dataFormat(), nf);
         const VkComponentMapping swz = t.storage ? kIdentity : swizzle(t.dstSel());
@@ -5047,6 +5115,7 @@ private:
         }
         if (t.compare) {
             b.view = dummyDepthView();
+            if (R().abort_) return b;
             warnOnce("depth-compare texture without a depth buffer at 0x" + hex(addr));
             return b;
         }
@@ -5085,6 +5154,7 @@ private:
             if (!b.view) b.view = dummyView(vt, kind, true);
             return b;
         }
+        if (R().abort_) return b;
         if (format == VK_FORMAT_UNDEFINED) {
             // An all-zero T#: an image in code this launch skips (generic translation), bound to
             // the placeholder without a warning.
@@ -10103,6 +10173,7 @@ void main() {
 
     Vk vk_;
     std::shared_mutex m_; // the renderer; recorder threads' fast draws share it for their lookups
+    std::atomic<unsigned> pendingWriters_{0}; // WLock: stop admitting readers while recorder writers wait
     VkCommandPool pool_ = VK_NULL_HANDLE;
     struct Batch {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -10704,17 +10775,30 @@ private:
             Rec& x = r.R();
             if (!x.worker_ || x.locked_) return;
             m_ = &r.m_;
-            // Held for microseconds at a time: spin first (a futex sleep and wake-up per handoff
-            // cost more than the work it guards), counting the wait with LPN_PROFILE.
+            // Keep readers from continuously barging ahead of queued recorder writers
+            // on reader-preferring shared_mutex implementations. This is admission control,
+            // not protection for cache data: m_ still provides all synchronization. A reader
+            // racing the increment may enter once, but subsequent acquisitions must wait.
+            if (!shared_) r.pendingWriters_.fetch_add(1, std::memory_order_seq_cst);
             ++x.prof_.locks;
-            auto tryLock = [&] { return shared_ ? m_->try_lock_shared() : m_->try_lock(); };
+            auto tryLock = [&] {
+                return shared_ ? r.pendingWriters_.load(std::memory_order_seq_cst) == 0 && m_->try_lock_shared()
+                               : m_->try_lock();
+            };
             if (!tryLock()) {
                 const auto t0 = x.prof_.on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                 int spins = 0;
                 while (!tryLock())
-                    if (++spins < 20000) __builtin_ia32_pause();
+                    if (++spins < 64) __builtin_ia32_pause();
                     else {
-                        shared_ ? m_->lock_shared() : m_->lock();
+                        // Twenty thousand pauses per miss burned CPU needed by the lock
+                        // holders, especially alongside analysis and texture-hash workers.
+                        if (shared_) {
+                            unsigned pending;
+                            while ((pending = r.pendingWriters_.load(std::memory_order_seq_cst)) != 0)
+                                r.pendingWriters_.wait(pending, std::memory_order_relaxed);
+                            m_->lock_shared();
+                        } else m_->lock();
                         break;
                     }
                 ++x.prof_.lockWaits;
@@ -10724,6 +10808,8 @@ private:
                     x.prof_.modeWaitNs[shared_ ? 1 : 0] += ns;
                 }
             }
+            if (!shared_ && r.pendingWriters_.fetch_sub(1, std::memory_order_seq_cst) == 1)
+                r.pendingWriters_.notify_all();
             x.locked_ = true;
             x.lockShared_ = shared_;
             rec_ = &x;
