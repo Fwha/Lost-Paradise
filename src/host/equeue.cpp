@@ -3,6 +3,7 @@
 #include "host/hle.h"
 #include "host/pm4.h"
 #include "host/kernel.h"
+#include "host/profile.h"
 
 #include <algorithm>
 #include <chrono>
@@ -48,6 +49,16 @@ void EventQueue::trigger(uint64_t ident, int16_t filter, int64_t data) {
 
 int EventQueue::wait(KernelEvent* out, int max, int64_t timeoutUs) {
     std::unique_lock lock(m_);
+    // Classify registered interests, including timeouts. Mixed queues cannot
+    // honestly be attributed to a particular event.
+    const bool flipOnly = !entries_.empty() && std::all_of(entries_.begin(), entries_.end(), [](const Entry& e) {
+        return e.ev.filter == kFilterVideoOut && e.ev.ident == 0;
+    });
+    const bool eopOnly = !entries_.empty() && std::all_of(entries_.begin(), entries_.end(), [](const Entry& e) {
+        return e.ev.filter == kFilterGraphicsCore && e.ev.ident == kEqEventGfxEop;
+    });
+    auto& p = profile::frames();
+    profile::MainWait duration(flipOnly ? p.flipNs : eopOnly ? p.eopNs : p.otherEqNs);
     auto ready = [&] { return std::any_of(entries_.begin(), entries_.end(), [](const Entry& e) { return e.fired; }); };
     if (timeoutUs < 0) cv_.wait(lock, ready);
     else if (!cv_.wait_for(lock, std::chrono::microseconds(timeoutUs), ready)) return 0;

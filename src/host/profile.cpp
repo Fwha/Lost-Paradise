@@ -41,6 +41,7 @@ namespace {
 
 const auto gStart = std::chrono::steady_clock::now();
 std::atomic<int> gMarks{0};
+std::thread::id gMainThread; // assigned before either sampler starts
 
 struct Task {
     std::string name;
@@ -203,6 +204,7 @@ void waitSampler() {
     auto next = std::chrono::steady_clock::now();
     auto report = next + std::chrono::seconds(1);
     IoCounters last{};
+    FrameCounters previous{};
     for (;;) {
         next += std::chrono::milliseconds(5);
         std::this_thread::sleep_until(next);
@@ -259,6 +261,20 @@ void waitSampler() {
             before.store(v, std::memory_order_relaxed);
             return d;
         };
+        auto& f = frames();
+        const uint64_t flip = delta(f.flipNs, previous.flipNs);
+        const uint64_t eop = delta(f.eopNs, previous.eopNs);
+        const uint64_t eq = delta(f.otherEqNs, previous.otherEqNs);
+        const uint64_t sema = delta(f.semaNs, previous.semaNs);
+        const uint64_t guard = delta(f.guardNs, previous.guardNs);
+        const uint64_t early = delta(f.early, previous.early);
+        const uint64_t strict = delta(f.strict, previous.strict);
+        std::fprintf(stderr,
+                     "[frame] t=%.1f main waits ms: flip=%.2f eop-event=%.2f other-equeue=%.2f sema=%.2f; "
+                     "overlap guard=%.2f ms early=%llu strict=%llu; frames-in-flight=%llu max=%llu\n",
+                     t, flip / 1e6, eop / 1e6, eq / 1e6, sema / 1e6, guard / 1e6,
+                     (unsigned long long)early, (unsigned long long)strict,
+                     (unsigned long long)f.inFlight.load(), (unsigned long long)f.highWater.load());
         const uint64_t opens = delta(c.opens, last.opens), reads = delta(c.reads, last.reads);
         const uint64_t bytes = delta(c.bytes, last.bytes), readNs = delta(c.readNs, last.readNs);
         const uint64_t inflates = delta(c.inflates, last.inflates), inflateNs = delta(c.inflateNs, last.inflateNs);
@@ -275,6 +291,13 @@ IoCounters& io() {
     static IoCounters c;
     return c;
 }
+
+FrameCounters& frames() {
+    static FrameCounters c;
+    return c;
+}
+
+bool mainThread() { return std::this_thread::get_id() == gMainThread; }
 
 bool on() {
     static const bool enabled = std::getenv("LPN_PROFILE") != nullptr;
@@ -387,6 +410,7 @@ void mark() {
 
 void start() {
     if (!on()) return;
+    gMainThread = std::this_thread::get_id();
     std::thread(sampler).detach();
     std::thread(waitSampler).detach();
 }

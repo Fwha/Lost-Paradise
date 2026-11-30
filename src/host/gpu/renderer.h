@@ -38,6 +38,16 @@ void fetchDisplayCopy(const DisplayCopy& c, uint32_t width, uint32_t height, std
 uint64_t gpuMark();
 bool gpuDone(uint64_t mark);
 
+// Exact opt-in LPN_FRAME_OVERLAP=1. Called on the recorder after the frame.
+// Submit the tail; wait for all guest-memory accesses, including reads and
+// completion callbacks, and the oldest of two live frames. Only GPU-private
+// work may remain when the flip is released. Off: sample the existing mark.
+bool frameOverlapEnabled();
+uint64_t prepareFlip();
+// Recorder barrier before a GNM submission: do not record a third frame while
+// two earlier flip boundaries still have unfinished GPU work.
+void waitFrameSlot();
+
 // Traces the next frame (as LPN_GPU_TRACE does) into `dir`: trace.txt and every render target.
 void captureNextFrame(const std::string& dir);
 

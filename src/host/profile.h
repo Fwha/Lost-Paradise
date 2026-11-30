@@ -5,6 +5,7 @@
 // pressed, so a drop seen on screen can be found in the log.
 #include <atomic>
 #include <cstdint>
+#include <chrono>
 
 namespace host::profile {
 
@@ -15,6 +16,27 @@ struct IoCounters {
 IoCounters& io();
 
 bool on();
+
+// HLE wait durations on the start() thread (guest main). EOP means graphics
+// equeue waits; direct guest label polling is not observable at these hooks.
+struct FrameCounters {
+    std::atomic<uint64_t> flipNs{0}, eopNs{0}, otherEqNs{0}, semaNs{0};
+    std::atomic<uint64_t> guardNs{0}, early{0}, strict{0};
+    std::atomic<uint64_t> inFlight{0}, highWater{0};
+};
+FrameCounters& frames();
+bool mainThread();
+struct MainWait {
+    std::atomic<uint64_t>* counter;
+    std::chrono::steady_clock::time_point start{};
+    explicit MainWait(std::atomic<uint64_t>& c) : counter(on() && mainThread() ? &c : nullptr) {
+        if (counter) start = std::chrono::steady_clock::now();
+    }
+    ~MainWait() {
+        if (counter) counter->fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start).count()), std::memory_order_relaxed);
+    }
+};
 double seconds(); // since the host started
 void nameThread(const char* name); // shown in the [cpu] lines; 15 characters at most
 void lowerThreadPriority(); // the calling thread yields to the game's (background work)

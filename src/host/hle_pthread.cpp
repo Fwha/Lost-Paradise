@@ -6,6 +6,8 @@
 #include "host/guest_abi.h"
 #include "host/hle.h"
 #include "host/kernel.h"
+#include "host/profile.h"
+#include "host/pm4.h"
 #include "host/tls.h"
 
 #include <pthread.h>
@@ -378,6 +380,9 @@ int32_t sceKernelDeleteSema(Sema* s) {
 int32_t sceKernelWaitSema(Sema* s, int32_t need, uint32_t* timeoutUs) {
     if (!s || need <= 0 || need > s->max) return sceError(ps4errno::kEINVAL);
     WaitLog w{"sema wait", timeoutUs ? int64_t(*timeoutUs) : -1, __builtin_frame_address(0)};
+    profile::MainWait duration(profile::frames().semaNs);
+    const bool tl = timelineOn();
+    if (tl) timeline("game: sema wait %p '%s' need %d", static_cast<void*>(s), s->name.c_str(), need);
     std::unique_lock lock(s->m);
     auto ready = [&] { return s->count >= need; };
     if (timeoutUs) {
@@ -390,6 +395,7 @@ int32_t sceKernelWaitSema(Sema* s, int32_t need, uint32_t* timeoutUs) {
         s->cv.wait(lock, ready);
     }
     s->count -= need;
+    if (tl) timeline("game: sema wait done %p", static_cast<void*>(s));
     return 0;
 }
 int32_t sceKernelPollSema(Sema* s, int32_t need) {
@@ -401,6 +407,7 @@ int32_t sceKernelPollSema(Sema* s, int32_t need) {
 }
 int32_t sceKernelSignalSema(Sema* s, int32_t n) {
     if (!s) return sceError(ps4errno::kEINVAL);
+    if (timelineOn()) timeline("game: sema signal %p '%s' count %d", static_cast<void*>(s), s->name.c_str(), n);
     {
         std::lock_guard lock(s->m);
         if (s->count + n > s->max) return sceError(ps4errno::kEINVAL);

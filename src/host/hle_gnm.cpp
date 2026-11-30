@@ -4,6 +4,7 @@
 // (cmd, numDwords, ...). Until the renderer exists they write a NOP of that size, so the
 // buffer stays walkable and the game's own fences still run.
 #include "host/equeue.h"
+#include "host/gpu/renderer.h"
 #include "host/hle.h"
 #include "host/kernel.h"
 #include "host/memory.h"
@@ -49,6 +50,8 @@ struct CommandBuffers {
 
 // Runs on the command processor thread.
 void execute(const CommandBuffers& cbs) {
+    if (render::frameOverlapEnabled())
+        afterCommandsRecorded([] { render::waitFrameSlot(); });
     const auto t0 = std::chrono::steady_clock::now();
     for (const auto& [cmds, dwords] : cbs.list) executePm4(cmds, dwords, &gStats);
     notifySubmitEnd();

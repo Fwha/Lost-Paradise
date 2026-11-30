@@ -1314,10 +1314,14 @@ public:
     }
 
     void onSubmitEnd() override {
-        if (recordThreads_) dispatchSegment();
+        if (recordThreads_) {
+            if (frameOverlapEnabled()) drainSegments(3);
+            else dispatchSegment();
+        }
         std::lock_guard lock(m_);
         ProfScope ps(R().prof_, kProfRenderer);
         flush();
+        if (frameOverlapEnabled()) checkpointGuestAccess();
     }
 
     void notePassSize() {
@@ -1638,6 +1642,88 @@ public:
     bool gpuDone(uint64_t mark) {
         std::lock_guard dl(doneMutex_);
         return completed_ >= mark;
+    }
+
+    void checkpointGuestAccess() { // m_ held; recording workers drained
+        if (guestAccess_.exchange(false)) {
+            std::lock_guard lock(doneMutex_);
+            guestAccessMark_ = submitted_;
+        }
+        // Kept descriptors must not hide imported accesses in the next submit.
+        ++fastEpoch_;
+    }
+
+    void waitFrameSlot() {
+        std::unique_lock lock(doneMutex_);
+        doneCv_.wait(lock, [&] {
+            retireFrameMarks();
+            return frameMarks_.size() < 2;
+        });
+    }
+
+    uint64_t prepareFlip() {
+        const bool overlap = frameOverlapEnabled();
+        if (overlap && recordThreads_) drainSegments(3);
+        uint64_t mark, required = 0;
+        {
+            std::lock_guard lock(m_);
+            if (overlap) {
+                flush();
+                checkpointGuestAccess();
+                required = guestAccessMark_;
+            }
+            {
+                std::lock_guard lock(doneMutex_);
+                mark = R().recording_ ? submitted_ + 1 : submitted_;
+            }
+            if (overlap) {
+                // flush queues Vulkan calls. This barrier also waits for actual
+                // vkQueueSubmit, including recording of secondary buffers.
+                rec([this, mark] {
+                    {
+                        std::lock_guard lock(doneMutex_);
+                        driverReady_ = std::max(driverReady_, mark);
+                    }
+                    doneCv_.notify_all();
+                });
+                handOff();
+            }
+        }
+        std::unique_lock lock(doneMutex_);
+        retireFrameMarks();
+        if (mark > completed_) frameMarks_.push_back(mark);
+        sampleFrameMarks();
+        if (overlap) {
+            // Leave at most one outstanding frame before waking the game:
+            // its next frame can then bring the total to two, never three.
+            if (frameMarks_.size() >= 2)
+                required = std::max(required, frameMarks_[frameMarks_.size() - 2]);
+            const auto t0 = std::chrono::steady_clock::now();
+            doneCv_.wait(lock, [&] {
+                return driverReady_ >= mark && completed_ >= required && !completing_;
+            });
+            if (profile::on()) {
+                profile::frames().guardNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0).count());
+                if (completed_ < mark) ++profile::frames().early;
+                else ++profile::frames().strict;
+            }
+            retireFrameMarks();
+        }
+        return mark;
+    }
+
+    void sampleFrameMarks() { // doneMutex_ held
+        if (!profile::on()) return;
+        auto& p = profile::frames();
+        const uint64_t n = frameMarks_.size();
+        p.inFlight = n;
+        p.highWater = std::max(p.highWater.load(), n);
+    }
+    void retireFrameMarks() { // doneMutex_ held
+        while (!frameMarks_.empty() && frameMarks_.front() <= completed_)
+            frameMarks_.pop_front();
+        sampleFrameMarks();
     }
 
     // Waits for a queued copy and returns its pixels as linear rows of `width`.
@@ -2168,6 +2254,7 @@ private:
             {
                 std::lock_guard lock(doneMutex_);
                 completing_ = false;
+                retireFrameMarks();
             }
             doneCv_.notify_all();
         }
@@ -2177,6 +2264,9 @@ public:
     bool afterGpuWork(std::function<void()>& fn) override {
         if (recordThreads_) dispatchSegment(); // due after the draws before it too
         std::lock_guard lock(m_);
+        // EOP/EOS labels, timestamps and interrupts remain completion callbacks.
+        // A flip must not expose guest-visible results from these early.
+        if (frameOverlapEnabled()) guestAccess_ = true;
         R().pendingDone_.push_back(std::move(fn));
         return true;
     }
@@ -2561,6 +2651,9 @@ private:
     // A Vulkan buffer over guest memory [addr, addr + size).
     bool guestBuffer(uint64_t addr, uint64_t size, VkBuffer& buffer, VkDeviceSize& offset) {
         if (!addr || addr >= (1ull << 40) || !size) return false;
+        // Reads count too: otherwise the next CPU frame could overwrite data
+        // that the GPU still reads. Includes DMA, uploads and copybacks.
+        if (frameOverlapEnabled()) guestAccess_ = true;
         const uint64_t end = addr + size;
         // The import that last covered this granule: a map walk per buffer was a cache miss per
         // level, at 8,000 draws a frame.
@@ -8037,6 +8130,7 @@ void main() {
     // pre: its resolution on a worker (resolveAhead), if still good.
     VkDescriptorBufferInfo bindBuffer(gcn::Program& p, const gcn::BufferResource& b, bool inPass = false, const BufRes* pre = nullptr) {
         if (pre && pre->info.buffer) {
+            if (frameOverlapEnabled() && !pre->v) guestAccess_ = true;
             std::memcpy(&p.data[b.data], pre->words, sizeof pre->words);
             ++R().prof_.resolvedAhead;
             return pre->info;
@@ -9591,6 +9685,7 @@ void main() {
             return false;
         };
         if (!f.valid) return miss(kFastNotKept);
+        if (frameOverlapEnabled() && f.epoch != fastEpoch_) return miss(kFastBetween);
         if (f.rec != R().recCount_) return miss(kFastBetween);
         if (f.frame != frame_ || f.imageGen != imageGen_ || !R().recording_ || !R().pass_.open) return miss(kFastFrame);
         if (d.kind != f.kind || a.vsm != f.vsm || a.psm != f.psm || r.indexType != f.indexType ||
@@ -10194,6 +10289,10 @@ void main() {
     std::deque<uint32_t> inFlight_;
     bool completing_ = false;
     uint64_t submitted_ = 0, completed_ = 0; // batches
+    std::atomic<bool> guestAccess_{false}; // workers may discover imported bindings
+    uint64_t guestAccessMark_ = 0; // recorder-owned, all guest accesses so far
+    uint64_t driverReady_ = 0; // doneMutex_; command thread has passed this mark
+    std::deque<uint64_t> frameMarks_; // doneMutex_; frame boundaries, not batches
     struct DisplaySlot { // display readback: the GPU copies into it, the display thread reads it
         VkBuffer buf = VK_NULL_HANDLE;
         VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -10987,6 +11086,20 @@ bool queueDisplayCopy(uint64_t address, uint32_t width, uint32_t height, Display
 uint64_t gpuMark() { return gRenderer ? gRenderer->gpuMark() : 0; }
 
 bool gpuDone(uint64_t mark) { return !gRenderer || gRenderer->gpuDone(mark); }
+
+bool frameOverlapEnabled() {
+    static const bool enabled = [] {
+        const char* e = std::getenv("LPN_FRAME_OVERLAP");
+        return e && std::strcmp(e, "1") == 0;
+    }();
+    return enabled;
+}
+
+uint64_t prepareFlip() { return gRenderer ? gRenderer->prepareFlip() : 0; }
+
+void waitFrameSlot() {
+    if (gRenderer) gRenderer->waitFrameSlot();
+}
 
 void fetchDisplayCopy(const DisplayCopy& c, uint32_t width, uint32_t height, std::vector<uint32_t>& pixels) {
     if (gRenderer) gRenderer->fetchDisplay(c, width, height, pixels);

@@ -68,6 +68,7 @@ struct Flip {
     uint64_t submitTime;
     uint64_t id;
     uint64_t gpuMark = ~0ull; // the GPU work that renders it, once the command processor has recorded it
+    bool overlapReady = false; // submitted; guest accesses done; two-frame limit enforced
 };
 
 struct Display {
@@ -267,7 +268,7 @@ void vblankThread() {
         if (gPacingStats) lateMax = std::max(lateMax, std::chrono::duration<double, std::milli>(now - next).count());
         if (now - next > period) next = now; // a stall: don't fire the missed vblanks in a burst
         Frame frame;
-        bool flipped = false;
+        bool flipped = false, showQueued = false;
         int64_t flipArg = 0;
         uint64_t n = 0, vblank = 0;
         {
@@ -285,11 +286,24 @@ void vblankThread() {
             const double interval = loading ? 0.0
                                             : std::max(rate > 0 ? (rate + 1) / kPs4Hz : 0.0,
                                                        cap > 0 ? std::max(1.0, std::round(hz / cap)) / hz : 0.0);
-            if (!gDisplay.pending.empty() && now >= flipDue - period / 2 && render::gpuDone(gDisplay.pending.front().gpuMark)) {
+            if (!gDisplay.pending.empty() && now >= flipDue - period / 2 &&
+                (gDisplay.pending.front().overlapReady || render::gpuDone(gDisplay.pending.front().gpuMark))) {
                 const auto step = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(interval));
                 flipDue = std::max(flipDue, now - step) + step;
                 const Flip f = gDisplay.pending.front();
                 gDisplay.pending.pop_front();
+                // In overlap mode take the display snapshot before publishing
+                // status as well as before the event: the guest may poll status.
+                if (f.overlapReady) {
+                    Frame snapshot;
+                    if (f.index >= 0) {
+                        const auto& b = gDisplay.buffers[f.index];
+                        snapshot = {b.address, b.attr.width, b.attr.height, b.attr.pitchInPixel,
+                                    uint32_t(b.attr.pixelFormat), uint32_t(b.attr.tilingMode)};
+                    }
+                    queueShow(snapshot, gDisplay.status.count + 1);
+                    showQueued = true;
+                }
                 auto& s = gDisplay.status;
                 s.count++;
                 s.processTime = nowUs();
@@ -312,7 +326,7 @@ void vblankThread() {
         triggerEvent(kEventVblank, kFilterVideoOut, int64_t(vblank));
         if (flipped) {
             if (timelineOn()) timeline("display: flip %" PRIu64, n);
-            queueShow(frame, n);
+            if (!showQueued) queueShow(frame, n);
             triggerEvent(kEventFlip, kFilterVideoOut, flipArg);
             if (gPacingStats) {
                 if (lastFlipVblank) ++intervals[std::min<uint64_t>(vblank - lastFlipVblank, 5) - 1];
@@ -459,10 +473,14 @@ int32_t videoOutSubmitFlip(int32_t handle, int32_t index, int32_t, int64_t arg) 
     // its rendering is known once they have been recorded.
     queueCommandProcessor([id] {
         afterCommandsRecorded([id] {
-            const uint64_t mark = render::gpuMark();
+            const bool overlap = render::frameOverlapEnabled();
+            const uint64_t mark = overlap || profile::on() ? render::prepareFlip() : render::gpuMark();
             std::lock_guard lock(gDisplay.m);
             for (Flip& f : gDisplay.pending)
-                if (f.id == id) f.gpuMark = mark;
+                if (f.id == id) {
+                    f.gpuMark = mark;
+                    f.overlapReady = overlap;
+                }
         });
     });
     return 0;
