@@ -708,7 +708,8 @@ struct EngineScalars {
     uint32_t v[104] = {};
     bool known[104] = {};
     int32_t table[104];
-    explicit EngineScalars(const EngineStage& s) : stage(s) {
+    const MaterialRead* ordered = nullptr;
+    explicit EngineScalars(const EngineStage& s, const MaterialRead* read = nullptr) : stage(s), ordered(read) {
         std::fill(std::begin(table), std::end(table), -1);
         for (uint32_t i = 0; i < 16; ++i) {
             v[i] = s.sgpr[i];
@@ -748,7 +749,8 @@ struct EngineScalars {
         }
         uint32_t p[2];
         if (!get(pair, p, 2)) return false;
-        return probeRead((uint64_t(p[0]) | (uint64_t(p[1]) << 32)) + offset, out, 4u * n);
+        const uint64_t at = (uint64_t(p[0]) | (uint64_t(p[1]) << 32)) + offset;
+        return ordered ? (*ordered)(at,out,4u*n) : probeRead(at,out,4u*n);
     }
     bool smrd(uint32_t w, std::vector<uint32_t>* value = nullptr) {
         if ((w & 0xF8000000) != 0xC0000000 || !(w & 0x100)) return false;
@@ -1025,7 +1027,7 @@ bool materialEnabled(const char* name) {
 }
 std::mutex gMaterialMutex;
 std::vector<std::shared_ptr<const EngineMaterial>> gMaterials; // allocated only with either switch on
-std::atomic<uint64_t> gMaterialCounts[kMaterialWhyCount]{}, gMaterialNs{0};
+std::atomic<uint64_t> gMaterialCounts[kMaterialWhyCount]{}, gMaterialNs{0}, gMaterialDecodeNs{0};
 
 // Match the analyser's V# address mask, bounded read and zero padding, rather than treating a
 // partially out-of-range scalar read as guest memory. Descriptor tables already passed through
@@ -1053,12 +1055,13 @@ bool materialGate(uint32_t gate, uint32_t vf, uint32_t pf, uint32_t mf) {
     default: return false;
     }
 }
-bool materialFetch(uint64_t code, const EngineStage& stage, std::vector<EnginePrepass::Input>& inputs) {
-    EngineScalars q(stage);
+bool materialFetch(uint64_t code, const EngineStage& stage, std::vector<EnginePrepass::Input>& inputs,
+                   const MaterialRead& read) {
+    EngineScalars q(stage,&read);
     bool have[7] = {};
     for (uint32_t pc = 0; pc < 1024;) {
         uint32_t w = 0, w1 = 0;
-        if (!rd(code + pc, w)) return false;
+        if (!read(code + pc, &w, sizeof w)) return false;
         if ((w & 0xFF80FF00) == 0xBE802000) {
             for (bool b : have) if (!b) return false;
             std::sort(inputs.begin(), inputs.end(), [](const auto& a, const auto& b) { return a.slot < b.slot; });
@@ -1070,7 +1073,7 @@ bool materialFetch(uint64_t code, const EngineStage& stage, std::vector<EnginePr
         } else if ((w & 0xFFFF0000) == 0xBF8C0000 || (w & 0xFFFF0000) == 0xBF800000) {
             pc += 4;
         } else {
-            if ((w & 0xFC000000) != 0xE0000000 || !rd(code + pc + 4, w1)) return false;
+            if ((w & 0xFC000000) != 0xE0000000 || !read(code + pc + 4, &w1, sizeof w1)) return false;
             const uint32_t op = (w >> 18) & 127, dst = (w1 >> 8) & 255;
             if (op > 3 || !(w & 0x2000) || (w & 0x19000) || (w1 & 0x00800000) ||
                 (w1 >> 24) != 128 || (w1 & 255) || dst < 4 || (dst - 4) % 4) return false;
@@ -1086,25 +1089,26 @@ bool materialFetch(uint64_t code, const EngineStage& stage, std::vector<EnginePr
     }
     return false;
 }
-bool materialDecode(EngineMaterial& c, const MaterialRead& read) {
+template<class Record> bool materialDecode(Record& c, const MaterialRead& read) {
     const auto& vs = c.scene->vs;
     const auto& ps = c.scene->ps;
     if (!vs.ok || !ps.ok || !c.scene->attributes) return false;
-    EngineScalars v(vs), p(ps);
+    EngineScalars v(vs,&read), p(ps,&read);
     uint32_t flags[4], sharp[4], vf = 0, pf = 0, mf = 0;
     if (!v.memory(12,0x40,sharp,4) || !materialWords(sharp,0,&vf,1,read) ||
         !p.get(0,flags,4) || !materialWords(flags,0,&pf,1,read) ||
         !p.memory(12,0,sharp,4) || !materialWords(sharp,0xc,&mf,1,read)) return false;
     auto loads = [&](const auto& specs, const EngineStage& stage, auto& values, auto& descriptors,
                      auto& data, auto& offsets) {
-        EngineScalars q(stage);
+        EngineScalars q(stage,&read);
         for (const MaterialLoad& l : specs) {
             const bool active = materialGate(l.gate,vf,pf,mf);
             uint32_t d[4] = {};
             if (active && !(l.table < 0 ? q.get(l.descriptor,d,4) : q.memory(12,uint32_t(l.table),d,4))) return false;
-            if (l.table >= 0) descriptors[l.descriptor] = std::vector<uint32_t>(d,d+4);
+            if (l.table >= 0) descriptors[l.descriptor].assign(d,d+4);
             auto& value = values[l.pc];
-            value.resize(l.n,0);
+            value.resize(l.n);
+            std::fill(value.begin(),value.end(),0);
             if (active && !materialWords(d,l.offset,value.data(),l.n,read)) return false;
             offsets[l.pc] = uint32_t(data.size());
             data.insert(data.end(),value.begin(),value.end());
@@ -1129,14 +1133,14 @@ bool materialDecode(EngineMaterial& c, const MaterialRead& read) {
         EnginePrepass::Image im;
         im.pc = x.pc;
         if ((!x.depth || (mf & 8)) && (!p.memory(8,x.t,im.t,8) || !p.memory(10,x.s,im.s,4))) return false;
-        c.psDescriptors[x.tp] = std::vector<uint32_t>(im.t,im.t+8);
-        c.psDescriptors[x.sp] = std::vector<uint32_t>(im.s,im.s+4);
+        c.psDescriptors[x.tp].assign(im.t,im.t+8);
+        c.psDescriptors[x.sp].assign(im.s,im.s+4);
         c.images.push_back(im);
     }
     c.failure = MaterialWhy::fetch;
     uint32_t fetch[2];
     if (vs.fetchSgpr >= 15 || !v.get(vs.fetchSgpr,fetch,2) ||
-        !materialFetch(uint64_t(fetch[0]) | (uint64_t(fetch[1]) << 32),vs,c.vertex)) return false;
+        !materialFetch(uint64_t(fetch[0]) | (uint64_t(fetch[1]) << 32),vs,c.vertex,read)) return false;
     return true;
 }
 // Called outside guardedAll: shader-name locks and ring locks must never be jumped over by a
@@ -1151,7 +1155,6 @@ void captureMaterial(uint32_t id) {
     if (!scene) return;
     const std::string& ps = shaderNameAt(scene->ps.code,probeRead);
     if (ps != "r_o1dst_m(vr)2ds.fxo" && ps.rfind("r_o1dst_m(vr)2ds.fxo +",0) != 0) return;
-    const auto start = std::chrono::steady_clock::now();
     auto c = std::make_shared<EngineMaterial>();
     c->id = id, c->scene = scene, c->psName = ps;
     c->vsName = shaderNameAt(scene->vs.code,probeRead);
@@ -1161,11 +1164,10 @@ void captureMaterial(uint32_t id) {
         c->failure = MaterialWhy::stages;
         if (scene->vs.ok && scene->ps.ok && scene->attributes) {
             c->failure = MaterialWhy::constants;
-            if (materialDecode(*c,probeRead)) c->failure = MaterialWhy::direct;
+            if (!engineMaterialCheckOn() || materialDecode(*c,probeRead))
+                c->failure = MaterialWhy::direct;
         }
     }
-    engineMaterialBuildTime(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now()-start).count()));
     std::lock_guard lock(gMaterialMutex);
     if (gMaterials.empty()) gMaterials.resize(kScenes);
     gMaterials[id % kScenes] = std::move(c);
@@ -1299,25 +1301,58 @@ std::shared_ptr<const EngineMaterial> engineMaterial(uint32_t id) {
     const auto& c = gMaterials[id % kScenes];
     return c && c->id == id ? c : nullptr;
 }
-std::shared_ptr<const EngineMaterial> engineMaterialOrdered(const EngineMaterial& source, const MaterialRead& read) {
-    if (source.failure != MaterialWhy::direct) return nullptr;
-    auto c = std::make_shared<EngineMaterial>(source);
-    c->vsLoads.clear(), c->psLoads.clear();
-    c->vsDescriptors.clear(), c->psDescriptors.clear();
-    c->vsData.clear(), c->psData.clear();
-    c->vsOffsets.clear(), c->psOffsets.clear();
-    c->vertex.clear(), c->images.clear();
-    c->failure = MaterialWhy::constants;
-    if (!materialDecode(*c,read)) return nullptr;
-    c->failure = MaterialWhy::direct;
-    return c;
+bool EngineMaterialRecord::read(uint64_t address, void* out, size_t size) const {
+    // The analyser may combine adjacent/overlapping loads. Copy only bytes captured at
+    // this draw, and fail closed on a hole instead of consulting later guest constants.
+    auto* dst = static_cast<uint8_t*>(out);
+    while (size) {
+        const Range* found = nullptr;
+        for (const auto& r : ranges)
+            if (address >= r.address && address-r.address < r.size) { found = &r; break; }
+        if (!found) return false;
+        const size_t at = size_t(address-found->address);
+        const size_t n = std::min(size,found->size-at);
+        std::memcpy(dst,memory.data()+found->offset+at,n);
+        address += n, dst += n, size -= n;
+    }
+    return true;
+}
+bool engineMaterialOrdered(const EngineMaterial& source, const MaterialRead& read, EngineMaterialRecord& c) {
+    c.source = &source, c.scene = source.scene.get();
+    c.count = source.count, c.indexAddr = source.indexAddr;
+    c.vsLoads.clear(), c.psLoads.clear();
+    c.vsDescriptors.clear(), c.psDescriptors.clear();
+    c.vsData.clear(), c.psData.clear();
+    c.vsOffsets.clear(), c.psOffsets.clear();
+    c.vertex.clear(), c.images.clear();
+    c.ranges.clear(), c.memory.clear();
+    c.failure = MaterialWhy::constants;
+    if (source.failure != MaterialWhy::direct) {
+        c.failure = source.failure;
+        return false;
+    }
+    const MaterialRead snapshot = [&](uint64_t at, void* out, size_t bytes) {
+        if (!read(at,out,bytes)) return false;
+        c.ranges.push_back({at,c.memory.size(),bytes});
+        const auto* p = static_cast<const uint8_t*>(out);
+        c.memory.insert(c.memory.end(),p,p+bytes);
+        return true;
+    };
+    if (!materialDecode(c,snapshot)) return false;
+    c.vsLoads.seal(), c.psLoads.seal();
+    c.vsDescriptors.seal(), c.psDescriptors.seal();
+    c.vsOffsets.seal(), c.psOffsets.seal();
+    c.failure = MaterialWhy::direct;
+    return true;
 }
 void engineMaterialNote(MaterialWhy why) { ++gMaterialCounts[size_t(why)]; }
 void engineMaterialBuildTime(uint64_t ns) { gMaterialNs += ns; }
+void engineMaterialDecodeTime(uint64_t ns) { gMaterialDecodeNs += ns; }
 EngineMaterialProfile takeEngineMaterialProfile() {
     EngineMaterialProfile p;
     for (size_t i = 0; i < kMaterialWhyCount; ++i) p.draws[i] = gMaterialCounts[i].exchange(0);
     p.buildNs = gMaterialNs.exchange(0);
+    p.decodeNs = gMaterialDecodeNs.exchange(0);
     return p;
 }
 

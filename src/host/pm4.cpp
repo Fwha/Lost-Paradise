@@ -312,11 +312,16 @@ void endOfPipe(uint64_t addr, uint32_t dataSel, uint32_t intSel, uint32_t dataLo
     });
 }
 
-// The first walker pins its decision and record until the recorder takes this exact NOP.
-// Rechecking on the recorder could skip/consume a different number of analyses after a policy
-// change or ring rollover. The key is the queued packet, not an id that another submission reuses.
+// One decision per material NOP occurrence, in the same order on both walkers.
+// Never mark guest packets: an indirect buffer can be visited more than once.
+struct MaterialDecision {
+    std::shared_ptr<const native::EngineMaterial> material;
+    std::shared_ptr<const native::EngineSceneDraw> scene;
+    bool direct = false;
+};
 std::mutex gMaterialDecisionMutex;
-std::unordered_map<const uint32_t*, std::shared_ptr<const native::EngineMaterial>> gMaterialDecisions;
+std::vector<MaterialDecision> gMaterialDecisions;
+size_t gMaterialDecisionNext = 0;
 
 void execute(const uint32_t* p, const uint32_t* end, Pm4Stats* st, int depth) {
     while (p < end) {
@@ -384,65 +389,73 @@ void execute(const uint32_t* p, const uint32_t* end, Pm4Stats* st, int depth) {
                         std::memset(tOrigin, 0, sizeof tOrigin);
                     }
 
-                } else if (count + 1 >= 5 && b[0] >= native::kEngineMaterialTag && b[0] <= native::kEngineMaterialTag + 2) {
+                } else if (count + 1 >= 5 && b[0] == native::kEngineMaterialTag) {
                     DrawCall d{DrawCall::kIndexed};
                     d.count = b[2], d.indexAddr = address(b[3],b[4]);
-                    std::shared_ptr<const native::EngineMaterial> pinned;
-                    if (b[0] == native::kEngineMaterialTag + 2) {
+                    const bool analyze = tDry || inlineAnalysis();
+                    MaterialDecision decision;
+                    if (analyze) {
+                        decision.material = native::engineMaterial(b[1]);
+                        decision.scene = decision.material ? decision.material->scene : native::engineScene(b[1]);
+                    } else {
                         std::lock_guard lock(gMaterialDecisionMutex);
-                        pinned = gMaterialDecisions.at(b);
+                        decision = std::move(gMaterialDecisions[gMaterialDecisionNext++]);
+                        if (gMaterialDecisionNext == gMaterialDecisions.size()) {
+                            gMaterialDecisions.clear(); // retain capacity
+                            gMaterialDecisionNext = 0;
+                        }
                     }
-                    const auto scene = pinned ? pinned->scene : native::engineScene(b[1]);
+                    const auto& scene = decision.scene;
                     if (scene && scene->count) {
                         if (!tDry) native::engineFeedDrawSeen(scene->count == d.count && scene->indexAddr == d.indexAddr);
                         d.count = scene->count, d.indexAddr = scene->indexAddr;
                         applyFixed(scene->fixed);
                     }
-                    if (b[0] == native::kEngineMaterialTag) {
-                        auto c = native::engineMaterial(b[1]);
+                    if (analyze) {
+                        const auto& c = decision.material;
                         native::MaterialWhy why = native::MaterialWhy::capture;
-                        bool accept = false;
                         if (c) {
                             why = c->failure;
                             if (why == native::MaterialWhy::direct) {
                                 why = native::engineMaterialAllowed() ? native::MaterialWhy::state : native::MaterialWhy::policy;
-                                accept = scene && c->scene == scene && c->count == d.count && c->indexAddr == d.indexAddr &&
+                                decision.direct = scene && c->scene == scene && c->count == d.count && c->indexAddr == d.indexAddr &&
                                     !geometryShaderDraw(d) && !gListeners.empty() &&
                                     std::all_of(gListeners.begin(),gListeners.end(),
-                                        [&](DrawListener* l) { return l->engineMaterialAccepts(c,*tRegs); });
+                                        [&](DrawListener* l) { return l->engineMaterialAccepts(*c,*tRegs); });
                             }
                         }
-                        if (accept) {
+                        if (!decision.direct) native::engineMaterialNote(why);
+                        if (tDry) {
                             std::lock_guard lock(gMaterialDecisionMutex);
-                            gMaterialDecisions[b] = std::move(c);
-                        } else {
-                            native::engineMaterialNote(why);
+                            if (gMaterialDecisionNext && gMaterialDecisions.size() == gMaterialDecisions.capacity()) {
+                                gMaterialDecisions.erase(gMaterialDecisions.begin(),
+                                    gMaterialDecisions.begin()+gMaterialDecisionNext);
+                                gMaterialDecisionNext = 0;
+                            }
+                            gMaterialDecisions.push_back(decision);
                         }
-                        const_cast<uint32_t*>(b)[0] = native::kEngineMaterialTag + (accept ? 2 : 1);
                     }
                     std::memset(tOrigin,0,sizeof tOrigin);
                     tOrigin[0] = 0x3700;
-                    if (b[0] == native::kEngineMaterialTag + 1) {
+                    if (!decision.direct) {
                         tEngineCheck = b[1] + 1;
-                        draw(d,st); // identical to the ordinary feed path, on both walkers
-                    } else if (!tDry) {
-                        std::shared_ptr<const native::EngineMaterial> c;
-                        {
-                            std::lock_guard lock(gMaterialDecisionMutex);
-                            c = gMaterialDecisions.at(b);
-                            gMaterialDecisions.erase(b);
-                        }
-                        auto state = std::make_shared<EngineMaterialState>();
-                        state->capture = std::move(c);
-                        std::memcpy(state->sh[0],&tRegs->sh[sh::kSpiShaderPgmLoVs],sizeof state->sh[0]);
-                        std::memcpy(state->sh[1],&tRegs->sh[sh::kSpiShaderPgmLoPs],sizeof state->sh[1]);
-                        d.engineMaterial = std::move(state);
+                        draw(d,st);
+                    } else {
+                        d.kind = DrawCall::kEngineMaterial;
+                        d.engineCheck = b[1] + 1;
                         d.origin[0] = 0x3700;
+                        if (analyze) {
+                            d.engineMaterial = decision.material;
+                            for (DrawListener* l : gListeners) l->onAnalyzeDraw(d,*tRegs);
+                            d.engineMaterial.reset();
+                            if (!tDry) for (DrawListener* l : gListeners) l->onAnalyzeFlush();
+                        }
+                        if (!tDry) {
+                            ++st->draws;
+                            for (DrawListener* l : gListeners) l->onDraw(d,*tRegs);
+                        }
                         tEngineCheck = 0;
-                        ++st->draws;
-                        for (DrawListener* l : gListeners) l->onEngineMaterial(d,*tRegs);
                     }
-                    if (!tDry) const_cast<uint32_t*>(b)[0] = native::kEngineMaterialTag; // safe to resubmit
                     std::memset(tOrigin,0,sizeof tOrigin);
                 } else if (count + 1 >= 5 && b[0] == native::kEngineFeedDrawTag) {
                     // LPN_ENGINE_FEED: the draw, from the engine's capture (the NOP's arguments, the

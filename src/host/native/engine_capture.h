@@ -9,6 +9,7 @@
 // (LPN_ENGINE_CHECK=1): when they agree, the capture can take the game's place.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -204,7 +205,7 @@ bool enginePrepassCheckOn();
 
 // Stage 5, one pair only. These records use the completed feed capture, including its installed
 // fetch program and staging-table contents. They never contain translated programs or load maps.
-constexpr uint32_t kEngineMaterialTag = 0x544D504C; // "LPMT"; +1 analysed, +2 direct (PM4's decision)
+constexpr uint32_t kEngineMaterialTag = 0x544D504C; // "LPMT"; decision queued per NOP occurrence
 enum class MaterialWhy : uint32_t {
     direct, capture, shaders, stages, fetch, constants, policy, state, resources, pass, ring, count
 };
@@ -217,6 +218,53 @@ struct EngineMaterial : EnginePrepass {
     std::vector<uint32_t> vsData, psData;
     std::map<uint32_t, uint32_t> vsOffsets, psOffsets;
 };
+// Contiguous PC tables. clear() retains both entries and their word buffers; seal() makes
+// recorder lookups binary searches. Only the analysis walker mutates a record.
+template<class T> class MaterialTable {
+    std::vector<std::pair<uint32_t,T>> entries_;
+    size_t used_ = 0;
+    bool sealed_ = false;
+public:
+    void clear() { used_ = 0; sealed_ = false; }
+    auto begin() const { return entries_.begin(); }
+    auto end() const { return entries_.begin() + used_; }
+    auto find(uint32_t pc) const {
+        if (!sealed_)
+            return std::find_if(begin(),end(),[pc](const auto& e) { return e.first == pc; });
+        auto it = std::lower_bound(begin(),end(),pc,
+            [](const auto& e, uint32_t key) { return e.first < key; });
+        return it != end() && it->first == pc ? it : end();
+    }
+    T& operator[](uint32_t pc) {
+        for (size_t i = 0; i < used_; ++i) if (entries_[i].first == pc) return entries_[i].second;
+        sealed_ = false;
+        if (used_ == entries_.size()) entries_.emplace_back();
+        entries_[used_].first = pc;
+        return entries_[used_++].second;
+    }
+    void seal() {
+        std::sort(entries_.begin(),entries_.begin()+used_,
+            [](const auto& a, const auto& b) { return a.first < b.first; });
+        sealed_ = true;
+    }
+};
+struct EngineMaterialRecord {
+    const EngineMaterial* source = nullptr; // pinned by the queue entry, never by callbacks
+    const EngineSceneDraw* scene = nullptr;
+    MaterialWhy failure = MaterialWhy::constants;
+    uint32_t count = 0, firstIndex = 0;
+    uint64_t indexAddr = 0;
+    MaterialTable<std::vector<uint32_t>> vsLoads, psLoads, vsDescriptors, psDescriptors;
+    MaterialTable<uint32_t> vsOffsets, psOffsets;
+    std::vector<uint32_t> vsData, psData;
+    std::vector<EnginePrepass::Input> vertex;
+    std::vector<EnginePrepass::Image> images;
+    // Exact external scalar/fetch reads, for a rare recorder-side translated fallback.
+    struct Range { uint64_t address; size_t offset, size; };
+    std::vector<Range> ranges;
+    std::vector<uint8_t> memory;
+    bool read(uint64_t address, void* out, size_t size) const;
+};
 void setEngineMaterialAllowed(bool on);
 bool engineMaterialAllowed();
 bool engineMaterialOn();       // LPN_ENGINE_MATERIAL=1; CHECK always retains reference execution
@@ -225,12 +273,13 @@ std::shared_ptr<const EngineMaterial> engineMaterial(uint32_t id);
 // Rebuild constants at the draw's ordered analysis position, including PM4 write/DMA overlays.
 // The capture owns descriptors, not the memory to which its constant-buffer V#s point.
 using MaterialRead = std::function<bool(uint64_t, void*, size_t)>;
-std::shared_ptr<const EngineMaterial> engineMaterialOrdered(const EngineMaterial&, const MaterialRead&);
+bool engineMaterialOrdered(const EngineMaterial&, const MaterialRead&, EngineMaterialRecord&);
 void engineMaterialNote(MaterialWhy why);
 void engineMaterialBuildTime(uint64_t ns);
+void engineMaterialDecodeTime(uint64_t ns);
 struct EngineMaterialProfile {
     uint64_t draws[kMaterialWhyCount] = {};
-    uint64_t buildNs = 0;
+    uint64_t buildNs = 0, decodeNs = 0;
 };
 EngineMaterialProfile takeEngineMaterialProfile();
 

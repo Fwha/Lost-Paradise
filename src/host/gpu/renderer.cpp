@@ -873,12 +873,44 @@ public:
             a = analyses_.back().get();
             a->ready = false;
         }
+        a->materialSource.reset();
+        a->materialValid = false;
+        a->materialDirect = d.kind == DrawCall::kEngineMaterial;
+        if (a->materialDirect || (d.engineCheck && native::engineMaterialCheckOn())) {
+            a->materialSource = d.engineMaterial ? d.engineMaterial : native::engineMaterial(d.engineCheck-1);
+            if (a->materialSource) {
+                if (!a->materialOrdered) a->materialOrdered = std::make_unique<native::EngineMaterialRecord>();
+                const auto start = std::chrono::steady_clock::now();
+                a->materialValid = native::engineMaterialOrdered(*a->materialSource,materialRead_,*a->materialOrdered);
+                a->materialOrdered->firstIndex = d.indexOffset;
+                a->materialOrdered->count = d.count;
+                a->materialOrdered->indexAddr = d.indexAddr;
+                native::engineMaterialDecodeTime(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-start).count()));
+                std::memcpy(a->materialSh[0],&r.sh[reg::kPgmLoVs],sizeof a->materialSh[0]);
+                std::memcpy(a->materialSh[1],&r.sh[reg::kPgmLoPs],sizeof a->materialSh[1]);
+            }
+        }
         a->ok = a->repeat = false;
         a->vsm = a->psm = nullptr;
         a->vsc = a->psc = nullptr;
         a->diffPrev = false;
         a->resEpoch = 0;
         a->seq = ++analysisSeq_;
+        if (a->materialDirect && a->materialValid) {
+            // No context hashing, launch construction, shader replay or worker job.
+            // Publication uses the same lock and FIFO position as a completed analysis.
+            a->nativeLoads = false;
+            a->psLoads.reset(), a->vsLoads.reset();
+            {
+                std::lock_guard lock(analysesMutex_);
+                a->ready = true;
+            }
+            analysesCv_.notify_all();
+            return;
+        }
+        if (a->materialDirect) native::engineMaterialNote(a->materialOrdered ?
+            a->materialOrdered->failure : native::MaterialWhy::capture);
         // Most draws keep the last one's context registers: a compare here, a hash only on a change.
         if (std::memcmp(r.ctx, lastCtx_, sizeof lastCtx_) != 0) {
             std::memcpy(lastCtx_, r.ctx, sizeof lastCtx_);
@@ -890,10 +922,8 @@ public:
         j.out = a;
         j.kind = DrawJob::kNone;
         if (d.kind == DrawCall::kDispatch) prepareDispatch(r, j);
-        else if (!computeOnly_ && (d.kind == DrawCall::kAuto || d.kind == DrawCall::kIndexed)) prepareDraw(r, j);
-        if (j.kind == DrawJob::kDraw && d.engineCheck && native::engineFeedOn()) feed(d.engineCheck - 1, j);
-        if (j.kind == DrawJob::kDraw && d.engineCheck && native::engineMaterialCheckOn())
-            j.materialSource = native::engineMaterial(d.engineCheck - 1);
+        else if (!computeOnly_ && (d.kind == DrawCall::kAuto || d.kind == DrawCall::kIndexed || a->materialDirect)) prepareDraw(r, j);
+        if (j.kind == DrawJob::kDraw && d.engineCheck && (native::engineFeedOn() || a->materialDirect)) feed(d.engineCheck - 1, j);
         if (pending_.size() >= kAnalysisBatch) submitBatch();
     }
     void onAnalyzeFlush() override { submitBatch(); }
@@ -908,6 +938,7 @@ public:
         bool ok = true;
         if (fill) for (uint64_t i = 0; i + 4 <= bytes; i += 4) std::memcpy(&data[i], &value, 4);
         else ok = actx_[0]->pages.read(src, data.data(), bytes);
+        materialPages_.invalidate(dst,bytes);
         for (auto& c : actx_) c->pages.invalidate(dst, bytes);
         ++submit_; // and re-verify shader code before reuse
         uint64_t id = 0;
@@ -919,6 +950,7 @@ public:
         analysisBarrier();
         std::vector<uint8_t> data(size_t(count) * 4);
         std::memcpy(data.data(), values, data.size());
+        materialPages_.invalidate(addr,data.size());
         for (auto& c : actx_) c->pages.invalidate(addr, data.size());
         ++submit_;
         const uint64_t id = ++overlayIds_;
@@ -928,11 +960,13 @@ public:
     }
     void onAnalyzeSubmitEnd() override {
         analysisBarrier();
+        materialPages_.clear();
         for (auto& c : actx_) c->pages.clear();
         ++submit_;
     }
     void onAnalyzeFrameEnd() override {
         analysisBarrier();
+        materialPages_.clear();
         ++submit_;
         for (auto& c : actx_) {
             c->pages.clear();
@@ -1099,6 +1133,19 @@ public:
         // Analyses move by pointer: moved by value (two Programs each), handing them along was
         // ~10% of the recorder at 8,000 draws a frame.
         std::unique_ptr<DrawAnalysis>& held = taken_[takenNext_++];
+        if (d.kind == DrawCall::kEngineMaterial) {
+            if (recordThreads_ && !computeOnly_ && frame_ != traceFrame_ && frame_ != timingFrame_) {
+                addToSegment(d,r,held);
+                return;
+            }
+            if (recordThreads_) drainSegments(0);
+            Recycle recycle{*this,held};
+            std::lock_guard lock(m_);
+            ProfScope ps(R().prof_,kProfRenderer);
+            ++drawIndex_;
+            recordDraw(d,DrawRegs::of(r),held);
+            return;
+        }
         if ((upDiag_ == 1 || upTrace_) && smaaSeen_) upscaleDiag(d, r, *held);
         if (upOn_ && upScaled_) upscaleWritten(d, r, *held);
         if (upPrevScene_ && !smaaSeen_) upscalePrevWritten(d, r, *held);
@@ -1200,7 +1247,15 @@ public:
             return;
         }
         if (d.kind == DrawCall::kEngineMaterial) {
-            if (!engineMaterialDraw(d,r)) engineMaterialFallback(d,r,held);
+            if (held->materialValid) {
+                if (!engineMaterialDraw(r,*held->materialOrdered)) engineMaterialFallback(d,r,held);
+            } else {
+                // Decode declined on the walker: this FIFO entry holds the ordinary analysis.
+                DrawCall ordinary = d;
+                ordinary.kind = DrawCall::kIndexed;
+                ordinary.engineCheck = 0;
+                recordDraw(ordinary,r,held);
+            }
             return;
         }
         if (d.kind == DrawCall::kEnginePrepass) { // onEnginePrepass's, in a segment: no analysis
@@ -1549,8 +1604,8 @@ public:
             const auto p = native::takeEngineMaterialProfile();
             static const char* const why[] = {"direct","capture/other variant","shaders","stages","fetch","constants",
                                              "policy","state","resources","pass","ring"};
-            std::fprintf(stderr,"[prof] t=%.1f engine material draws direct %.1f, building %.2f ms (summed) per frame; fallbacks",
-                         profile::seconds(),p.draws[0]/n,p.buildNs/1e6/n);
+            std::fprintf(stderr,"[prof] t=%.1f engine material draws direct %.1f, building %.2f ms (summed) per frame; ordered decode %.2f ms; fallbacks",
+                         profile::seconds(),p.draws[0]/n,p.buildNs/1e6/n,p.decodeNs/1e6/n);
             for (size_t i = 1; i < native::kMaterialWhyCount; ++i)
                 if (p.draws[i]) std::fprintf(stderr," %s=%.1f",why[i],p.draws[i]/n);
             std::fprintf(stderr,"\n");
@@ -5734,10 +5789,9 @@ void main() {
 
 
     // The PM4 walker calls this only for a complete role-1 record. Resource availability and the
-    // pass itself remain authoritative at recording time; a late decline has a private analysed
-    // fallback and never consumes an item from the ordinary analysis FIFO.
-    bool engineMaterialAccepts(std::shared_ptr<const native::EngineMaterial>& capture, const GpuRegs& gr) override {
-        const auto& c = *capture;
+    // pass itself remain authoritative at recording time; a late decline fills the same
+    // recycled FIFO entry with its private analysed fallback.
+    bool engineMaterialAccepts(const native::EngineMaterial& c, const GpuRegs& gr) override {
         if (!native::engineMaterialAllowed() || !gcn::genericTranslation()) return false;
         const uint32_t* r = gr.ctx;
         const uint32_t mask = r[reg::kCbTargetMask] & r[reg::kCbShaderMask];
@@ -5763,38 +5817,16 @@ void main() {
             return (known & ((1u << n)-1)) == (1u << n)-1;
         };
         if (!stage(c.scene->vs,reg::kPgmLoVs,reg::kRsrc2Vs) || !stage(c.scene->ps,reg::kPgmLoPs,reg::kRsrc2Ps)) return false;
-        // This runs on the analysis walker (or before inline analysis). Complete earlier jobs
-        // before borrowing worker zero's cache. Its overlays describe this position in PM4 order;
-        // raw reads at drawIndex or later on a recorder cannot substitute for that view.
-        analysisBarrier();
-        auto ordered = native::engineMaterialOrdered(c,actx_[0]->read);
-        if (!ordered) return false;
-        capture = std::move(ordered);
         return true;
     }
-    void onEngineMaterial(const DrawCall& d, const GpuRegs& gr) override {
-        DrawCall e = d;
-        e.kind = DrawCall::kEngineMaterial;
-        std::unique_ptr<DrawAnalysis> held;
-        if (recordThreads_ && !computeOnly_ && frame_ != traceFrame_ && frame_ != timingFrame_) {
-            addToSegment(e,gr,held);
-            return;
-        }
-        if (recordThreads_) drainSegments(0);
-        Recycle recycle{*this,held};
-        std::lock_guard lock(m_);
-        recordDraw(e,DrawRegs::of(gr),held);
-    }
-    bool engineMaterialBuild(const native::EngineMaterial& c, const DrawCall& d, const DrawRegs& r,
+    bool engineMaterialBuild(const native::EngineMaterialRecord& c, const DrawRegs& r,
                              native::Draw& nd, Surface** written, Surface*& depthWritten) {
-        nd.vsName = &c.vsName, nd.psName = &c.psName;
-        nd.primitive = r.prim, nd.count = d.count, nd.instances = std::max(r.numInstances,1u);
+        nd.vsName = &c.source->vsName, nd.psName = &c.source->psName;
+        nd.primitive = r.prim, nd.count = c.count, nd.instances = std::max(r.numInstances,1u);
         uint8_t swap[8] = {}, comps[8] = {};
-        for (uint32_t i = 0; i < 8; ++i) {
+        for (uint32_t i = 0; i < 2; ++i) {
             const uint32_t info = r.ctx[reg::kCbColorBase+i*reg::kCbColorStride+::gpu::ctx::kCbColorInfo];
-            gcn::LaunchState l;
-            psTargetLaunch(l,i,(info >> 2) & 31,(info >> 8) & 7,info);
-            swap[i] = l.colorSwap[i], comps[i] = l.colorComps[i];
+            swap[i] = (info >> 11) & 3, comps[i] = psTargetComponents((info >> 2) & 31);
         }
         if (!nativeTargets(r,swap,comps,nd,written,depthWritten)) return false;
         nativeFixed(r,nd);
@@ -5816,7 +5848,9 @@ void main() {
         nd.vsOffset = offsets(c.vsOffsets), nd.psOffset = offsets(c.psOffsets);
         nd.vsData = c.vsData.data(), nd.vsSize = c.vsData.size();
         nd.psData = c.psData.data(), nd.psSize = c.psData.size();
-        // No module identities: the material pass must resolve this record's offsets itself.
+        // These schemas reserve all loads, including inactive zeros: offsets never vary.
+        static const char vsLayout = 0, psLayout = 0;
+        nd.vsId = &vsLayout, nd.psId = &psLayout;
         auto buffer = [&](uint64_t base, uint64_t bytes, native::Buffer& b) {
             VkDeviceSize off = 0;
             if (!vramBuffer(base,bytes,b.buffer,off) && !guestBuffer(base,bytes,b.buffer,off)) return false;
@@ -5852,16 +5886,15 @@ void main() {
         }
         nd.indexed = true;
         nd.indexType = r.indexType ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
-        nd.firstIndex = d.indexOffset;
-        return buffer(d.indexAddr,uint64_t(d.indexOffset+d.count)*(r.indexType ? 4 : 2),nd.index);
+        nd.firstIndex = c.firstIndex;
+        return buffer(c.indexAddr,(uint64_t(c.firstIndex)+c.count)*(r.indexType ? 4 : 2),nd.index);
     }
-    bool engineMaterialDraw(const DrawCall& d, const DrawRegs& r) {
+    bool engineMaterialDraw(const DrawRegs& r, const native::EngineMaterialRecord& c) {
         if (R().worker_ && !ringFits(1 << 12)) {
             native::engineMaterialNote(native::MaterialWhy::ring);
             return false;
         }
-        const auto& c = *d.engineMaterial->capture;
-        const native::Claim claim = native::claim(c.psName);
+        const native::Claim claim = native::claim(c.source->psName);
         bool sharedTry = R().worker_;
         const auto start = std::chrono::steady_clock::now();
         struct Time {
@@ -5879,9 +5912,18 @@ void main() {
         R().abort_ = false;
         WLock wl(*this,sharedTry);
         native::Draw nd;
+        nd.vertex.swap(R().materialVertex_);
+        nd.textures.swap(R().materialTextures_);
+        nd.vertex.clear(), nd.textures.clear();
+        struct KeepBuffers {
+            native::Draw& draw;
+            std::vector<native::VertexBuffer>& vertex;
+            std::vector<native::Texture>& textures;
+            ~KeepBuffers() { draw.vertex.swap(vertex); draw.textures.swap(textures); }
+        } keep{nd,R().materialVertex_,R().materialTextures_};
         Surface* written[8] = {};
         Surface* depthWritten = nullptr;
-        const bool built = engineMaterialBuild(c,d,r,nd,written,depthWritten);
+        const bool built = engineMaterialBuild(c,r,nd,written,depthWritten);
         if (built) {
             for (Surface* sf : written) if (sf) gpuWrote(*sf);
             if (depthWritten) gpuWrote(*depthWritten);
@@ -5917,17 +5959,17 @@ void main() {
     // Its DrawAnalysis goes through the normal recorder/recycling lifetime (including deferred
     // uploads); never keep stack-backed programs after returning.
     void engineMaterialFallback(const DrawCall& d, const DrawRegs& r, std::unique_ptr<DrawAnalysis>& held) {
-        const auto& c = *d.engineMaterial->capture;
+        const auto& c = *held->materialSource;
+        const auto& ordered = *held->materialOrdered;
         GpuRegs gr;
         std::memcpy(gr.ctx,r.ctx,sizeof gr.ctx);
-        std::memcpy(&gr.sh[reg::kPgmLoVs],d.engineMaterial->sh[0],sizeof d.engineMaterial->sh[0]);
-        std::memcpy(&gr.sh[reg::kPgmLoPs],d.engineMaterial->sh[1],sizeof d.engineMaterial->sh[1]);
+        std::memcpy(&gr.sh[reg::kPgmLoVs],held->materialSh[0],sizeof held->materialSh[0]);
+        std::memcpy(&gr.sh[reg::kPgmLoPs],held->materialSh[1],sizeof held->materialSh[1]);
         gr.uconfig[reg::kPrimitiveType] = r.prim;
         gr.indexType = r.indexType, gr.numInstances = r.numInstances;
         Profiler localProfile;
         DrawJob j;
         prepareDraw(gr,j,&localProfile);
-        held = std::make_unique<DrawAnalysis>();
         DrawAnalysis& a = *held;
         if (j.kind == DrawJob::kDraw) {
             auto stage = [&](const native::EngineStage& s, gcn::LaunchState& l, uint32_t which) {
@@ -5940,7 +5982,10 @@ void main() {
             };
             stage(c.scene->vs,j.vs,0), stage(c.scene->ps,j.ps,1);
             const gcn::ReadMemory read = [&](uint64_t at, void* out, size_t bytes) {
-                if (!native::feedAddress(at)) return readGuest(at,out,bytes);
+                if (!native::feedAddress(at)) {
+                    if (ordered.read(at,out,bytes)) return true;
+                    return false; // never substitute later guest constants
+                }
                 for (uint32_t s = 0; s < 2; ++s) {
                     const auto& table = s ? c.scene->ps.table : c.scene->vs.table;
                     const uint64_t base = native::feedTable(c.id,s,0);
@@ -5951,7 +5996,13 @@ void main() {
                 }
                 return false;
             };
-            a.vs = gcn::analyze(j.vs,read), a.ps = gcn::analyze(j.ps,read);
+            const gcn::ReadMemory code = [&](uint64_t at, void* out, size_t bytes) {
+                if (ordered.read(at,out,bytes)) return true; // installed fetch program
+                // The named shader programs are immutable capture identities. Unlike the
+                // instruction reader, the scalar reader above cannot fall through to guest RAM.
+                return readGuest(at,out,bytes);
+            };
+            a.vs = gcn::analyze(j.vs,code,read), a.ps = gcn::analyze(j.ps,code,read);
             {
                 std::lock_guard lock(shadersMutex_);
                 a.vsm = shader(a.vs,0), a.psm = shader(a.ps,kPsBindingBase);
@@ -6453,13 +6504,13 @@ void main() {
     // CHECK records no candidate, marks no GPU writes and never calls a native pass. Restore the
     // caller's dependency scratch list. Compare fields, not padding in Draw or Vulkan structs.
     void engineMaterialCheck(const DrawCall& d, const DrawRegs& r, DrawAnalysis& a) {
-        const auto source = a.materialSource;
-        const auto c = a.materialOrdered ? a.materialOrdered : source;
+        const auto& source = a.materialSource;
+        const auto* c = a.materialValid ? a.materialOrdered.get() : nullptr;
         if (!c && (!a.psm || !a.psm->gameName ||
             a.psm->gameName->rfind("r_o1dst_m(vr)2ds.fxo",0) != 0)) return;
         std::string first, detail, fallback;
         std::string captureChange;
-        if (source && a.materialOrdered) {
+        if (source && c) {
             auto changed = [&](const auto& before, const auto& after, const char* stage) {
                 for (const auto& [pc,words] : before) {
                     const auto it = after.find(pc);
@@ -6496,15 +6547,13 @@ void main() {
         auto label = [](const char* stage, uint32_t pc, size_t i) {
             char b[80]; std::snprintf(b,sizeof b,"%s 0x%x[%zu]",stage,pc,i); return std::string(b);
         };
-        if (!c) fallback = "capture gone";
-        else if (c->failure != native::MaterialWhy::direct)
-            fallback = "capture decode failed, reason "+std::to_string(uint32_t(c->failure));
-        else if (!a.materialOrdered) fallback = "ordered constants unavailable";
+        if (!source) fallback = "capture gone";
+        else if (!a.materialValid) fallback = "ordered decode failed, reason " +
+            std::to_string(uint32_t(a.materialOrdered->failure));
         else if (!a.vsLoads || !a.psLoads || !a.nativeLoads)
             fallback = "reference load maps unavailable (warmup)";
         else {
             bool sharedTry = R().worker_;
-            const auto start = std::chrono::steady_clock::now();
         retry:
             R().abort_ = false;
             WLock wl(*this,sharedTry);
@@ -6548,13 +6597,14 @@ void main() {
                 if (x.storage || x.compare) difference(label("unexpected image operation",y.pc,0));
             }
             const bool rb = first.empty() && a.ok && a.psm && a.nativeLoads && nativeBuild(d,r,a,ref,rw,rd);
-            const bool db = rb && !R().abort_ && engineMaterialBuild(*c,d,r,direct,dw,dd);
+            const auto buildStart = std::chrono::steady_clock::now();
+            const bool db = rb && !R().abort_ && engineMaterialBuild(*c,r,direct,dw,dd);
+            if (rb) native::engineMaterialBuildTime(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-buildStart).count()));
             R().sampledSurfaces_ = sampled;
             if (R().abort_) {
                 wl.unlock(); sharedTry = false; goto retry;
             }
-            native::engineMaterialBuildTime(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now()-start).count()));
             if (!rb) {
                 if (first.empty()) fallback = "reference native inputs unavailable";
             } else if (!db) fallback = "direct native inputs unavailable";
@@ -8517,7 +8567,10 @@ void main() {
         std::vector<BufRes> vsRes, psRes;
         uint64_t resEpoch = 0;
         bool nativeLoads = false; // psLoads and vsLoads are set (a native pass claims the draw)
-        std::shared_ptr<const native::EngineMaterial> materialSource, materialOrdered; // CHECK snapshots
+        std::shared_ptr<const native::EngineMaterial> materialSource;
+        std::unique_ptr<native::EngineMaterialRecord> materialOrdered; // recycled with this FIFO entry
+        bool materialValid = false, materialDirect = false;
+        uint32_t materialSh[2][20] = {}; // late fallback launch registers
         bool compareChosen = false; // LPN_NATIVE_COMPARE: this draw is compared (compareChoose)
         std::shared_ptr<const std::map<uint64_t, uint32_t>> psLoads, vsLoads; // pc -> data offset
     };
@@ -8529,7 +8582,6 @@ void main() {
         gcn::LaunchState vs, ps; // a dispatch's launch is vs
         GraphicsState gs{};
         DrawAnalysis* out = nullptr;
-        std::shared_ptr<const native::EngineMaterial> materialSource; // CHECK: pin before worker handoff
         bool fedCheck = false;          // LPN_ENGINE_FEED_CHECK: regVs/regPs are the registers' launches
         gcn::LaunchState regVs, regPs;
     };
@@ -8946,8 +8998,6 @@ void main() {
         DrawAnalysis& a = *j.out;
         a.nativeLoads = false;
         a.psLoads.reset(), a.vsLoads.reset();
-        a.materialSource = j.materialSource;
-        a.materialOrdered = j.materialSource ? native::engineMaterialOrdered(*j.materialSource,c.read) : nullptr;
         if (j.kind == DrawJob::kDispatch) {
             CachedProgram* csc = analyzed(c, j.vs, 0);
             if (!csc) return;
@@ -9095,13 +9145,16 @@ void main() {
         queueJob(std::move(job), true);
     }
 
+    static uint8_t psTargetComponents(uint32_t fmt) {
+        static constexpr uint8_t kComps[32] = {0, 1, 1, 2, 1, 2, 3, 3, 4, 4, 4, 2, 4, 3, 4, 0,
+                                               3, 4, 4, 4, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        return kComps[fmt];
+    }
     static void psTargetLaunch(gcn::LaunchState& l, uint32_t i, uint32_t fmt, uint32_t num, uint32_t info) {
         if (num == 4) l.colorUint |= 1u << i;
         if (num == 5) l.colorSint |= 1u << i;
         l.colorSwap[i] = (info >> 11) & 3;
-        static const uint8_t kComps[32] = {0, 1, 1, 2, 1, 2, 3, 3, 4, 4, 4, 2, 4, 3, 4, 0,
-                                           3, 4, 4, 4, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-        l.colorComps[i] = kComps[fmt];
+        l.colorComps[i] = psTargetComponents(fmt);
     }
 
     void dispatch(const DrawCall& d, const GpuRegs&, DrawAnalysis& a) {
@@ -10608,6 +10661,10 @@ public:
 
 private:
     Overlays overlays_;
+    PageCache materialPages_{overlays_}; // analysis walker only; never borrowed from a worker
+    const gcn::ReadMemory materialRead_ = [this](uint64_t at, void* out, size_t n) {
+        return materialPages_.read(at,out,n);
+    };
     uint64_t overlayIds_ = 0;
     const bool noFastDraws_ = getenv("LPN_NO_FAST_DRAWS") != nullptr;
     const bool noDepthJoin_ = getenv("LPN_NO_DEPTH_JOIN") != nullptr; // depth-only draws get their own pass
@@ -10709,6 +10766,8 @@ private:
         uint64_t fastUse_ = 0;
         GuestTexture* lastTexture_ = nullptr; // the one resolveImageUncached bound, if any
         uint64_t* boundUse_ = nullptr;        // that texture's lastUse (for the memo of its binding)
+        std::vector<native::VertexBuffer> materialVertex_;
+        std::vector<native::Texture> materialTextures_;
         std::vector<std::unique_ptr<DrawAnalysis>> returned_; // used analyses to hand back
         struct {
             uint64_t draws = 0, dispatches = 0;

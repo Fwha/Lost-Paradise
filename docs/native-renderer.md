@@ -368,26 +368,32 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
   follow the ordinary feed path. PM4 decides once per queued NOP and pins accepted captures.
   Upscaling, native compare, engine checks, tracing/timing, pass-map capture and shader debugging
   retain the ordinary route. Existing engine prepass/shadow paths are unchanged.
-- Records are completed after drawIndex, from the feed's installed fetch pointer and whole
+- drawIndex captures source identities and staging tables. The analysis walk completes a
+  recycled flat record at the NOP, using its own PageCache over the analyser's ordered overlays.
+  It publishes that record through the ordinary analysis FIFO; no material draw barrier or
+  worker shader replay is needed. The recorder consumes exactly one FIFO entry per NOP.
+  Records use the feed's installed fetch pointer and whole
   staging tables. Constants use the role's exact load-PC recipes, including zero values in
   scalar-controlled untaken blocks. Tables are already in ordinaryResourceFormat. A successful
   draw uses no scalar replay, translated modules or translated prefetch. GLSL is unchanged.
 - Targets/fixed state, resource resolution, write/dependency tracking, retries and recorder
   segments stay in the shared renderer. Late resource/pass declines perform a private fresh
   analysis with pinned feed tables and the original shader/register snapshot. Analysis storage
-  follows normal deferred-upload recycling without consuming the ordinary FIFO.
+  follows the same FIFO entry and normal deferred-upload recycling. External scalar reads in
+  a late fallback use the record snapshot; decode declines get ordinary ordered worker analysis.
 - Every 10 seconds of eligible draws, the engine material check line reports cumulative same
   and differ counts, and the first difference since the previous report. The first 20 differing
   draws print fields and analysed/direct values. Decoder failure, capture loss and load-map
   warmup count as fallbacks, separately from real field differences. Capture constants changed
   counts early records whose values differ from a second recipe decode through the analysis
-  worker's ordered memory view. CHECK compares that second record against analysis; the direct
-  path also pins an ordered record before skipping analysis. Constant-buffer contents are not
+  walker's ordered memory view. CHECK compares that same direct record against full analysis;
+  successful direct draws skip full analysis. Constant-buffer contents are not
   snapshotted by the feed's descriptor tables: PM4 writes/DMA overlays must be observed.
   Raw descriptors are checked before candidate resource resolution,
   so a mismatch cannot upload unrelated candidate resources into the reference caches.
 - Alongside native draws, LPN_PROFILE reports engine material draws direct, build milliseconds
-  (summed across threads, including capture decoding and CHECK builds), and fallbacks by reason,
+  (recorder build only, summed across threads; candidate build only in CHECK), ordered-decode
+  milliseconds on the walker, and fallbacks by reason,
   all per frame. Capture/other variant includes fed draws outside this pair. Policy/state decline
   before skipping analysis; resources/pass/ring use the private late fallback.
 - Capture census across 6/7/8: 16/195/534 selected-PS draws (745 total), the largest material
