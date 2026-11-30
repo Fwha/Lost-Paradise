@@ -131,7 +131,7 @@ every step leaves a game that plays:
 - The stage's opaque casters (sites 0xa5177a, 0xa518fe) are now drawn from the captures alone:
   the packet helper writes a NOP with the capture's id where the draw packet was, and the renderer
   draws it there (`onEngineDraw`). The first draws with no PS4 draw packet. On with Native
-  Renderer; `LPN_ENGINE_SHADOWS=0` turns it off. The game's state commit still runs; the
+  Renderer; `LPN_ENGINE_SHADOWS=0` turns it off. (Off by default since the capture-cost study below; `=1` turns it on.) The game's state commit still runs; the
   alpha-tested class (sites 0xa51b79, 0xa51d37) needs the materials' textures and is next.
 
 ### Stage 2 (skipping the engine's per-caster state work: measured, dropped)
@@ -324,7 +324,7 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - `LPN_ENGINE_PREPASS_CHECK=1` keeps the game's draws and compares each capture against the draw
   the translated analysis builds: 1.34M draws, 0 differ. With the fixed reader ~86% of the list
   prepass draws are captured; the rest (a constant read the capture can't follow) stay translated.
-- On by default with the Native Renderer; `LPN_ENGINE_PREPASS=0` turns it off. Fwha's run: no
+- Was on by default with the Native Renderer (now off, `LPN_ENGINE_PREPASS=1` turns it on; see the capture-cost study). Fwha's run: no
   glitches, fps as before.
 - The engine docs it rests on: `docs/engine/draw-command-lists.md`, `draw-state.md`, `user-data.md`.
 
@@ -350,7 +350,7 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
   hashing every table) and ~170 ms/s on the game's threads. The tables are now served from the
   captures themselves (addresses carry the capture's ring slot and generation) and each capture
   has one fault guard: the analysis thread's share fell to ~30 ms/s and fps matched a run without
-  it (~84 against ~83 in the same spot). On by default since; `LPN_ENGINE_FEED=0` turns it off.
+  it (~84 against ~83 in the same spot). Was on by default since (now off, `LPN_ENGINE_FEED=1` turns it on; see the capture-cost study).
   The game threads' ~3 us a draw is probably mostly the engine state's cache misses (not measured), which the engine's
   own drawIndex then finds warm.
 - 2026-11-25: the fed draws are made from their captures: a NOP {kEngineFeedDrawTag, id, count,

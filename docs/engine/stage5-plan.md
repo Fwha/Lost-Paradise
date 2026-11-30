@@ -420,3 +420,22 @@ For this study’s implementation sequence:
 5. Enable visible execution only for explicitly verified roles/sites/configurations, with steady status text and safe fallback for everything else.
 
 Stage 5 is complete for a native region only when it produces no guest GPU commands, creates no `DrawAnalysis`, performs no GCN replay/translation, reads no PM4-derived draw state, and preserves all externally observable ordering, memory and completion behavior.
+
+## Capture cost study (2026-11-30)
+
+Busy town, Fwha's runs with `LPN_PROFILE=1`:
+
+| Run | fps | capture on the game's threads |
+|---|---|---|
+| Captures on (feed, prepass, shadows) | 48-55 | feed ~530 ms/s + prepass ~400 ms/s (not counted before) |
+| `LPN_ENGINE_FEED=0 LPN_ENGINE_PREPASS=0 LPN_ENGINE_SHADOWS=0` | 57-66 | none (hook not installed) |
+| Prepass pair cache, one fault guard per step, striped ring locks, flat loads | ~53 | feed ~480 + prepass ~290 ms/s |
+| Same with a larger glibc tcache (`GLIBC_TUNABLES`) | 54-56 | ~650 ms/s in all |
+
+Part timers (`[prof] engine capture ms/s`): allocating and freeing the captures cost about as much as
+decoding them, and the scene capture's decode before and table copy after drawIndex are the largest
+parts. Even allocation-free, the decoding alone runs on the threads the game's main thread waits on,
+and costs more than the PM4 analysis it spares (which runs on the renderer's own workers). So the
+three captures are off by default; `LPN_ENGINE_FEED=1`, `LPN_ENGINE_PREPASS=1` and
+`LPN_ENGINE_SHADOWS=1` turn them back on. A capture that is to come back on by default must move its
+decoding off the game's threads and copy only what the game is about to overwrite.
