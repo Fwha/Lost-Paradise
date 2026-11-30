@@ -50,7 +50,7 @@ struct EngineDraw {
     std::shared_ptr<std::vector<uint8_t>> context, state, table; // table: *(context+0x68), 0x3000 bytes
 };
 
-// With Native Renderer on (LPN_ENGINE_SHADOWS=0 turns it off): the stage's shadow casters (both
+// With Native Renderer on (LPN_ENGINE_SHADOWS=1 turns it on; off by default): the stage's shadow casters (both
 // classes: the opaque sites 0xa5177a and 0xa518fe, the alpha-tested 0xa51b79 and 0xa51d37) are
 // drawn from the engine's description alone. The game's
 // state commit still runs, but in place of the draw packet the packet helper writes a NOP

@@ -1252,23 +1252,21 @@ bool installEngineCapture(Module& eboot) {
         const char* e = std::getenv(name);
         return e && *e && *e != '0';
     };
-    // On by default (with Native Renderer on, checked at each draw); LPN_ENGINE_SHADOWS=0 turns it off.
+    // The engine captures run on the game's job threads, which its main thread waits on: in a busy
+    // town they cost ~650 ms/s there and ~10 fps (docs/engine/stage5-plan.md), more than the PM4
+    // analysis they spare. So all three are off by default; LPN_ENGINE_SHADOWS=1,
+    // LPN_ENGINE_PREPASS=1 and LPN_ENGINE_FEED=1 turn them on (with Native Renderer on).
     // LPN_ENGINE_CHECK alone checks the game's draws instead, which then still run.
-    const char* es = std::getenv("LPN_ENGINE_SHADOWS");
     const bool check = on("LPN_ENGINE_CHECK");
-    gShadows = es ? *es && *es != '0' : !check;
+    gShadows = on("LPN_ENGINE_SHADOWS");
     gProbe = on("LPN_ENGINE_PROBE");
     gSceneCheck = on("LPN_ENGINE_SCENE_CHECK");
     gFixedCheck = on("LPN_ENGINE_FIXED_CHECK");
-    // On by default too (checked 1.34M draws, 0 differ); LPN_ENGINE_PREPASS=0 turns it off.
-    const char* ep = std::getenv("LPN_ENGINE_PREPASS");
-    gPrepass = ep ? *ep && *ep != '0' : !check;
+    // Checked 1.34M draws, 0 differ.
+    gPrepass = on("LPN_ENGINE_PREPASS");
     gPrepassCheck = on("LPN_ENGINE_PREPASS_CHECK");
     gPrepass = gPrepass || gPrepassCheck;
-    // On by default too (fps as without it once its tables were served from the captures);
-    // LPN_ENGINE_FEED=0 turns it off.
-    const char* ef = std::getenv("LPN_ENGINE_FEED");
-    gFeed = ef ? *ef && *ef != '0' : !check;
+    gFeed = on("LPN_ENGINE_FEED");
     if (gFixedCheck) gPrepass = gPrepassCheck = false; // retain game draws and scene capture ids
     if (gPrepassCheck) gSceneCheck = gFeed = false; // its NOP carries the prepass capture's id
     if (!check && !gShadows && !gProbe && !gSceneCheck && !gFixedCheck && !gPrepass && !gFeed) return false;
