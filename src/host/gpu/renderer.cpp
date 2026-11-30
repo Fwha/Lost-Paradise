@@ -8578,16 +8578,16 @@ void main() {
         std::fprintf(stderr, "[native] engine feed: %s\n", line.c_str());
         if (prof) {
             const double secs = std::chrono::duration<double>(now - st.profFrom).count();
-            const uint64_t cap = native::engineFeedCaptureNs();
-            std::fprintf(stderr, "[prof] engine feed: capturing %.2f ms/s on the game's threads, feeding %.2f ms/s on the analysis thread\n",
-                         (cap - st.capFrom) / 1e6 / secs, st.ns / 1e6 / secs);
-            st.capFrom = cap, st.ns = 0, st.profFrom = now;
+            const uint64_t cap = native::engineFeedCaptureNs(), pre = native::enginePrepassCaptureNs();
+            std::fprintf(stderr, "[prof] engine feed: capturing %.2f ms/s on the game's threads (prepass %.2f ms/s more), feeding %.2f ms/s on the analysis thread\n",
+                         (cap - st.capFrom) / 1e6 / secs, (pre - st.preFrom) / 1e6 / secs, st.ns / 1e6 / secs);
+            st.capFrom = cap, st.preFrom = pre, st.ns = 0, st.profFrom = now;
         }
     }
     struct {
         uint64_t counts[7] = {};
         std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now(), profFrom = last;
-        uint64_t ns = 0, capFrom = 0; // LPN_PROFILE
+        uint64_t ns = 0, capFrom = 0, preFrom = 0; // LPN_PROFILE
     } feedStats_;
     // On a worker: analyses one draw or dispatch into its DrawAnalysis.
     void runJob(AnalysisCtx& c, DrawJob& j) {

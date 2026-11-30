@@ -22,6 +22,8 @@
 #include <unordered_map>
 #include <string>
 #include <type_traits>
+#include <utility>
+#include <array>
 
 namespace host::native {
 
@@ -599,8 +601,7 @@ void fetchInstalled(uint64_t g) {
     tSceneId = 0;
     uint64_t fetch = 0, staging = 0;
     if ((gSceneCheck || gFeed) && (!rd(g + 0x108, fetch) || !rd(g + 0x68, staging))) return;
-    auto e = std::make_shared<EngineSceneDraw>(std::move(tScene));
-    tScene = {};
+    auto e = std::make_shared<EngineSceneDraw>(std::move(tScene)); // captureScene clears it for the next
     if (gFixedCheck || gFeed) {
         auto& f = e->fixed;
         auto load = [&](EngineFixed::Word& w, uint64_t addr) {
@@ -658,8 +659,9 @@ void fetchInstalled(uint64_t g) {
     };
     after(e->vs, 2);
     after(e->ps, 1);
+    std::shared_ptr<const EngineSceneDraw> old; // freed after the lock
     std::lock_guard lock(sceneMutex(id % kScenes));
-    gScenes[id % kScenes] = std::move(e);
+    old = std::exchange(gScenes[id % kScenes], std::move(e));
     gSceneIds[id % kScenes] = id;
 }
 uint32_t captureScene(uint64_t g, uint32_t count, uint32_t first, uint32_t baseVertex) {
@@ -939,41 +941,83 @@ void prepassTally(int why) {
     }
     std::fprintf(stderr, "[native] prepass captures: %s\n", line.c_str());
 }
-void capturePrepass(uint64_t g, uint32_t count, uint32_t first, uint32_t baseVertex) {
-    uint64_t s = 0, vs = 0, ps = 0, vcode = 0, pcode = 0;
-    if (!rd(g + 0x320, s) || !rd(s + 0x100, vs) || !rd(s + 0xF0, ps) ||
-        !rd(vs, vcode) || !rd(ps, pcode))
-        return prepassTally(1);
-    auto c = std::make_shared<EnginePrepass>();
-    c->vsName = shaderNameAt(vcode, probeRead);
-    c->psName = shaderNameAt(pcode, probeRead);
-    c->alpha = c->vsName == "vs_normal_rigid_pt.vso" && c->psName == "ps_normal_pt.pso";
-    if (!c->alpha &&
-        !(c->vsName == "vs_normal_rigid.vso" && c->psName == "ps_normal.pso"))
-        return prepassTally(2);
+// Which of the two prepass pairs a draw's shaders are (0 neither, 1 rigid, 2 rigid _pt), remembered
+// per thread by both code addresses and their first 64 bytes (what shaderNameAt checks for a reused
+// address) so the usual draw costs two short copies, not two name lookups under the names' lock.
+struct PrepassShaders {
+    uint64_t s = 0, vcode = 0, pcode = 0;
+    uint8_t vhead[64], phead[64];
+};
+int prepassKind(const PrepassShaders& r) {
+    struct Entry {
+        uint64_t vcode = 0, pcode = 0;
+        uint8_t vhead[64], phead[64];
+        int kind = -1;
+    };
+    thread_local std::array<Entry, 256> cache{};
+    Entry& e = cache[((r.vcode >> 4) ^ (r.pcode >> 2) ^ (r.pcode >> 12)) & 255];
+    if (e.kind >= 0 && e.vcode == r.vcode && e.pcode == r.pcode && !std::memcmp(e.vhead, r.vhead, 64) &&
+        !std::memcmp(e.phead, r.phead, 64))
+        return e.kind;
+    if (!shaderNamesReady()) return 0; // not remembered: the names come later
+    const std::string& vsName = shaderNameAt(r.vcode, probeRead);
+    const std::string& psName = shaderNameAt(r.pcode, probeRead);
+    const int kind = vsName == "vs_normal_rigid_pt.vso" && psName == "ps_normal_pt.pso" ? 2
+                     : vsName == "vs_normal_rigid.vso" && psName == "ps_normal.pso"   ? 1
+                                                                                      : 0;
+    e.vcode = r.vcode, e.pcode = r.pcode, e.kind = kind;
+    std::memcpy(e.vhead, r.vhead, 64), std::memcpy(e.phead, r.phead, 64);
+    return kind;
+}
+// The rest of a claimed draw's capture, inside one fault guard: 0 captured, else prepassTally's why.
+int capturePrepassInto(uint64_t g, uint64_t s, uint64_t vs, uint64_t ps, uint32_t baseVertex, uint32_t first,
+                       EnginePrepass& c) {
     uint64_t fetch = 0;
     std::vector<std::array<uint32_t, 4>> attributes;
-    if (!generatedAttributes(s, baseVertex, fetch, attributes)) return prepassTally(3);
-    decodeStage(g, s, 2, vs, c->stages.vs, &attributes);
-    decodeStage(g, s, 1, ps, c->stages.ps);
-    if (!c->stages.vs.ok || !c->stages.ps.ok) return prepassTally(4);
-    if (!prepassFetch(fetch, c->stages.vs, c->alpha, c->vertex)) return prepassTally(5);
-    if (!prepassConstants(*c)) return prepassTally(6);
-    if (c->alpha && !prepassPixel(*c)) return prepassTally(7);
+    if (!generatedAttributes(s, baseVertex, fetch, attributes)) return 3;
+    decodeStage(g, s, 2, vs, c.stages.vs, &attributes);
+    decodeStage(g, s, 1, ps, c.stages.ps);
+    if (!c.stages.vs.ok || !c.stages.ps.ok) return 4;
+    if (!prepassFetch(fetch, c.stages.vs, c.alpha, c.vertex)) return 5;
+    if (!prepassConstants(c)) return 6;
+    if (c.alpha && !prepassPixel(c)) return 7;
     uint64_t indexBase = 0;
-    if (!rd(s + 0x688, indexBase) || !rd(s + 0x690, c->indexWord) ||
-        !rd(g + 0x28, c->indexModifier))
-        return prepassTally(8);
+    if (!rd(s + 0x688, indexBase) || !rd(s + 0x690, c.indexWord) || !rd(g + 0x28, c.indexModifier)) return 8;
+    c.indexAddr = indexBase + uint32_t((first << ((c.indexWord >> 31) + 1)) + (c.indexWord & 0x7FFFFFFF));
+    return 0;
+}
+std::atomic<uint64_t> gPrepassCaptureNs{0}; // LPN_PROFILE: the game threads' time in the prepass's captures
+void capturePrepass(uint64_t g, uint32_t count, uint32_t first, uint32_t baseVertex) {
+    // Every list draw comes here: the shaders' addresses and heads in one guard, then the pair.
+    PrepassShaders r;
+    uint64_t vs = 0, ps = 0;
+    bool read = false;
+    if (!guardedAll([&] {
+            read = rd(g + 0x320, r.s) && rd(r.s + 0x100, vs) && rd(r.s + 0xF0, ps) && rd(vs, r.vcode) &&
+                   rd(ps, r.pcode) && probeRead(r.vcode, r.vhead, 64) && probeRead(r.pcode, r.phead, 64);
+        }) ||
+        !read)
+        return prepassTally(1);
+    const int kind = prepassKind(r);
+    if (!kind) return prepassTally(2);
+    auto c = std::make_shared<EnginePrepass>();
+    c->vsName = kind == 2 ? "vs_normal_rigid_pt.vso" : "vs_normal_rigid.vso";
+    c->psName = kind == 2 ? "ps_normal_pt.pso" : "ps_normal.pso";
+    c->alpha = kind == 2;
+    int why = 1;
+    if (!guardedAll([&] { why = capturePrepassInto(g, r.s, vs, ps, baseVertex, first, *c); })) why = 1;
+    if (why) return prepassTally(why);
     prepassTally(0);
     c->count = count, c->first = first, c->baseVertex = baseVertex;
-    c->indexAddr = indexBase +
-        uint32_t((first << ((c->indexWord >> 31) + 1)) + (c->indexWord & 0x7FFFFFFF));
-    std::lock_guard lock(gPrepassMutex);
-    const uint32_t id = gNextPrepass++ & 0x7FFFFFFF;
-    gPrepasses[id % gPrepasses.size()] = std::move(c);
-    gPrepassIds[id % gPrepassIds.size()] = id;
-    if (gPrepassCheck) tEngineCheckId = id + 1;
-    else tEnginePrepassId = id + 1;
+    std::shared_ptr<const EnginePrepass> old; // freed after the lock
+    {
+        std::lock_guard lock(gPrepassMutex);
+        const uint32_t id = gNextPrepass++ & 0x7FFFFFFF;
+        old = std::exchange(gPrepasses[id % gPrepasses.size()], std::move(c));
+        gPrepassIds[id % gPrepassIds.size()] = id;
+        if (gPrepassCheck) tEngineCheckId = id + 1;
+        else tEnginePrepassId = id + 1;
+    }
 }
 
 uint64_t drawIndex(uint64_t ctx, uint64_t count, uint64_t first, uint64_t baseVertex, uint64_t r8, uint64_t r9) {
@@ -1004,7 +1048,11 @@ uint64_t drawIndex(uint64_t ctx, uint64_t count, uint64_t first, uint64_t baseVe
         !guardedAll([&] { scene = captureScene(ctx, uint32_t(count), uint32_t(first), uint32_t(baseVertex)); }))
         scene = 0, tSceneId = 0, tEngineCheckId = 0, tEngineFeedDrawId = 0;
     if (prof && scene) gFeedCaptureNs += uint64_t((std::chrono::steady_clock::now() - t0).count());
-    if (gPrepass && site == 0x3700 && (displaySettingsNative() || gPrepassCheck)) capturePrepass(ctx, uint32_t(count), uint32_t(first), uint32_t(baseVertex));
+    if (gPrepass && site == 0x3700 && (displaySettingsNative() || gPrepassCheck)) {
+        const auto t1 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        capturePrepass(ctx, uint32_t(count), uint32_t(first), uint32_t(baseVertex));
+        if (prof) gPrepassCaptureNs += uint64_t((std::chrono::steady_clock::now() - t1).count());
+    }
     if (engineSite(site)) {
         const uint64_t s = at<uint64_t>(ctx + 0x320);
         EngineDraw d;
@@ -1125,6 +1173,7 @@ void engineFeedDrawSeen(bool agreed) {
                      (unsigned long long)n, (unsigned long long)d);
 }
 uint64_t engineFeedCaptureNs() { return gFeedCaptureNs.load(std::memory_order_relaxed); }
+uint64_t enginePrepassCaptureNs() { return gPrepassCaptureNs.load(std::memory_order_relaxed); }
 void engineTableAfter(uint64_t out[2]) { out[0] = gTableAfter[0], out[1] = gTableAfter[1]; }
 bool feedRead(uint64_t addr, void* dst, size_t size) {
     const uint64_t off = addr - kFeedBase;

@@ -146,6 +146,7 @@ inline thread_local uint32_t tEngineFeedDrawId = 0;  // id + 1
 // NOP's arguments (logged).
 void engineFeedDrawSeen(bool agreed);
 uint64_t engineFeedCaptureNs(); // LPN_PROFILE: game threads' time capturing, in all
+uint64_t enginePrepassCaptureNs(); // LPN_PROFILE: the same for the prepass's captures
 // A capture's tables at addresses of their own: kFeedBase + its ring slot * kFeedCaptureBytes +
 // the stage (0 VS, 1 PS) * kFeedStageBytes, served from the capture itself (no copies: the ring
 // keeps a capture for ~kScenes draws, seconds of play, long after its analysis).
