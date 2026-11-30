@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -221,6 +222,10 @@ bool engineMaterialAllowed();
 bool engineMaterialOn();       // LPN_ENGINE_MATERIAL=1; CHECK always retains reference execution
 bool engineMaterialCheckOn();  // LPN_ENGINE_MATERIAL_CHECK=1
 std::shared_ptr<const EngineMaterial> engineMaterial(uint32_t id);
+// Rebuild constants at the draw's ordered analysis position, including PM4 write/DMA overlays.
+// The capture owns descriptors, not the memory to which its constant-buffer V#s point.
+using MaterialRead = std::function<bool(uint64_t, void*, size_t)>;
+std::shared_ptr<const EngineMaterial> engineMaterialOrdered(const EngineMaterial&, const MaterialRead&);
 void engineMaterialNote(MaterialWhy why);
 void engineMaterialBuildTime(uint64_t ns);
 struct EngineMaterialProfile {

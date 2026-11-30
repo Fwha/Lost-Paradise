@@ -409,7 +409,7 @@ void execute(const uint32_t* p, const uint32_t* end, Pm4Stats* st, int depth) {
                                 accept = scene && c->scene == scene && c->count == d.count && c->indexAddr == d.indexAddr &&
                                     !geometryShaderDraw(d) && !gListeners.empty() &&
                                     std::all_of(gListeners.begin(),gListeners.end(),
-                                        [&](DrawListener* l) { return l->engineMaterialAccepts(*c,*tRegs); });
+                                        [&](DrawListener* l) { return l->engineMaterialAccepts(c,*tRegs); });
                             }
                         }
                         if (accept) {

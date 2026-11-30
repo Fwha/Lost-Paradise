@@ -1030,13 +1030,13 @@ std::atomic<uint64_t> gMaterialCounts[kMaterialWhyCount]{}, gMaterialNs{0};
 // Match the analyser's V# address mask, bounded read and zero padding, rather than treating a
 // partially out-of-range scalar read as guest memory. Descriptor tables already passed through
 // ordinaryResourceFormat in decodeStage; do not apply that conversion a second time.
-bool materialWords(const uint32_t* v, uint32_t offset, uint32_t* out, uint32_t n) {
+bool materialWords(const uint32_t* v, uint32_t offset, uint32_t* out, uint32_t n, const MaterialRead& read) {
     const uint64_t base = uint64_t(v[0]) | (uint64_t(v[1] & 0xFFF) << 32);
     const uint32_t stride = (v[1] >> 16) & 0x3FFF;
     const uint64_t limit = std::min<uint64_t>(stride ? uint64_t(stride) * v[2] : v[2], UINT32_MAX);
     const uint32_t inside = offset >= limit ? 0 : uint32_t(std::min<uint64_t>(n, (limit - offset) / 4));
     std::fill(out, out + n, 0);
-    return !inside || probeRead(base + offset, out, 4u * inside);
+    return !inside || read(base + offset, out, 4u * inside);
 }
 bool materialGate(uint32_t gate, uint32_t vf, uint32_t pf, uint32_t mf) {
     switch (gate) {
@@ -1086,15 +1086,15 @@ bool materialFetch(uint64_t code, const EngineStage& stage, std::vector<EnginePr
     }
     return false;
 }
-bool materialDecode(EngineMaterial& c) {
+bool materialDecode(EngineMaterial& c, const MaterialRead& read) {
     const auto& vs = c.scene->vs;
     const auto& ps = c.scene->ps;
     if (!vs.ok || !ps.ok || !c.scene->attributes) return false;
     EngineScalars v(vs), p(ps);
     uint32_t flags[4], sharp[4], vf = 0, pf = 0, mf = 0;
-    if (!v.memory(12,0x40,sharp,4) || !materialWords(sharp,0,&vf,1) ||
-        !p.get(0,flags,4) || !materialWords(flags,0,&pf,1) ||
-        !p.memory(12,0,sharp,4) || !materialWords(sharp,0xc,&mf,1)) return false;
+    if (!v.memory(12,0x40,sharp,4) || !materialWords(sharp,0,&vf,1,read) ||
+        !p.get(0,flags,4) || !materialWords(flags,0,&pf,1,read) ||
+        !p.memory(12,0,sharp,4) || !materialWords(sharp,0xc,&mf,1,read)) return false;
     auto loads = [&](const auto& specs, const EngineStage& stage, auto& values, auto& descriptors,
                      auto& data, auto& offsets) {
         EngineScalars q(stage);
@@ -1105,7 +1105,7 @@ bool materialDecode(EngineMaterial& c) {
             if (l.table >= 0) descriptors[l.descriptor] = std::vector<uint32_t>(d,d+4);
             auto& value = values[l.pc];
             value.resize(l.n,0);
-            if (active && !materialWords(d,l.offset,value.data(),l.n)) return false;
+            if (active && !materialWords(d,l.offset,value.data(),l.n,read)) return false;
             offsets[l.pc] = uint32_t(data.size());
             data.insert(data.end(),value.begin(),value.end());
         }
@@ -1161,7 +1161,7 @@ void captureMaterial(uint32_t id) {
         c->failure = MaterialWhy::stages;
         if (scene->vs.ok && scene->ps.ok && scene->attributes) {
             c->failure = MaterialWhy::constants;
-            if (materialDecode(*c)) c->failure = MaterialWhy::direct;
+            if (materialDecode(*c,probeRead)) c->failure = MaterialWhy::direct;
         }
     }
     engineMaterialBuildTime(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1298,6 +1298,19 @@ std::shared_ptr<const EngineMaterial> engineMaterial(uint32_t id) {
     if (gMaterials.empty()) return nullptr;
     const auto& c = gMaterials[id % kScenes];
     return c && c->id == id ? c : nullptr;
+}
+std::shared_ptr<const EngineMaterial> engineMaterialOrdered(const EngineMaterial& source, const MaterialRead& read) {
+    if (source.failure != MaterialWhy::direct) return nullptr;
+    auto c = std::make_shared<EngineMaterial>(source);
+    c->vsLoads.clear(), c->psLoads.clear();
+    c->vsDescriptors.clear(), c->psDescriptors.clear();
+    c->vsData.clear(), c->psData.clear();
+    c->vsOffsets.clear(), c->psOffsets.clear();
+    c->vertex.clear(), c->images.clear();
+    c->failure = MaterialWhy::constants;
+    if (!materialDecode(*c,read)) return nullptr;
+    c->failure = MaterialWhy::direct;
+    return c;
 }
 void engineMaterialNote(MaterialWhy why) { ++gMaterialCounts[size_t(why)]; }
 void engineMaterialBuildTime(uint64_t ns) { gMaterialNs += ns; }

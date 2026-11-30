@@ -379,7 +379,12 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
 - Every 10 seconds of eligible draws, the engine material check line reports cumulative same
   and differ counts, and the first difference since the previous report. The first 20 differing
   draws print fields and analysed/direct values. Decoder failure, capture loss and load-map
-  warmup count as differences. Raw descriptors are checked before candidate resource resolution,
+  warmup count as fallbacks, separately from real field differences. Capture constants changed
+  counts early records whose values differ from a second recipe decode through the analysis
+  worker's ordered memory view. CHECK compares that second record against analysis; the direct
+  path also pins an ordered record before skipping analysis. Constant-buffer contents are not
+  snapshotted by the feed's descriptor tables: PM4 writes/DMA overlays must be observed.
+  Raw descriptors are checked before candidate resource resolution,
   so a mismatch cannot upload unrelated candidate resources into the reference caches.
 - Alongside native draws, LPN_PROFILE reports engine material draws direct, build milliseconds
   (summed across threads, including capture decoding and CHECK builds), and fallbacks by reason,

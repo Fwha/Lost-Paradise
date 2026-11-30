@@ -68,7 +68,8 @@ public:
     virtual void onEnginePrepass(uint32_t /*id*/, const DrawCall& d, const GpuRegs& regs) { onDraw(d, regs); }
     // Whether the registers let the native prepass draw it (else the game's draw goes on).
     virtual bool enginePrepassAccepts(const GpuRegs& /*regs*/) { return true; }
-    virtual bool engineMaterialAccepts(const native::EngineMaterial&, const GpuRegs&) { return false; }
+    // May replace the capture with an immutable record read at this ordered analysis position.
+    virtual bool engineMaterialAccepts(std::shared_ptr<const native::EngineMaterial>&, const GpuRegs&) { return false; }
     virtual void onEngineMaterial(const DrawCall&, const GpuRegs&) {}
     // A draw through the geometry shader pipeline (export, geometry and copy shaders), which is
     // not rendered yet: it gets this instead of onDraw (and no analysis).

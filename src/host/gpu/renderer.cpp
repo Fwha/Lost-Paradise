@@ -892,6 +892,8 @@ public:
         if (d.kind == DrawCall::kDispatch) prepareDispatch(r, j);
         else if (!computeOnly_ && (d.kind == DrawCall::kAuto || d.kind == DrawCall::kIndexed)) prepareDraw(r, j);
         if (j.kind == DrawJob::kDraw && d.engineCheck && native::engineFeedOn()) feed(d.engineCheck - 1, j);
+        if (j.kind == DrawJob::kDraw && d.engineCheck && native::engineMaterialCheckOn())
+            j.materialSource = native::engineMaterial(d.engineCheck - 1);
         if (pending_.size() >= kAnalysisBatch) submitBatch();
     }
     void onAnalyzeFlush() override { submitBatch(); }
@@ -5734,7 +5736,8 @@ void main() {
     // The PM4 walker calls this only for a complete role-1 record. Resource availability and the
     // pass itself remain authoritative at recording time; a late decline has a private analysed
     // fallback and never consumes an item from the ordinary analysis FIFO.
-    bool engineMaterialAccepts(const native::EngineMaterial& c, const GpuRegs& gr) override {
+    bool engineMaterialAccepts(std::shared_ptr<const native::EngineMaterial>& capture, const GpuRegs& gr) override {
+        const auto& c = *capture;
         if (!native::engineMaterialAllowed() || !gcn::genericTranslation()) return false;
         const uint32_t* r = gr.ctx;
         const uint32_t mask = r[reg::kCbTargetMask] & r[reg::kCbShaderMask];
@@ -5759,7 +5762,15 @@ void main() {
             }
             return (known & ((1u << n)-1)) == (1u << n)-1;
         };
-        return stage(c.scene->vs,reg::kPgmLoVs,reg::kRsrc2Vs) && stage(c.scene->ps,reg::kPgmLoPs,reg::kRsrc2Ps);
+        if (!stage(c.scene->vs,reg::kPgmLoVs,reg::kRsrc2Vs) || !stage(c.scene->ps,reg::kPgmLoPs,reg::kRsrc2Ps)) return false;
+        // This runs on the analysis walker (or before inline analysis). Complete earlier jobs
+        // before borrowing worker zero's cache. Its overlays describe this position in PM4 order;
+        // raw reads at drawIndex or later on a recorder cannot substitute for that view.
+        analysisBarrier();
+        auto ordered = native::engineMaterialOrdered(c,actx_[0]->read);
+        if (!ordered) return false;
+        capture = std::move(ordered);
+        return true;
     }
     void onEngineMaterial(const DrawCall& d, const GpuRegs& gr) override {
         DrawCall e = d;
@@ -6442,10 +6453,31 @@ void main() {
     // CHECK records no candidate, marks no GPU writes and never calls a native pass. Restore the
     // caller's dependency scratch list. Compare fields, not padding in Draw or Vulkan structs.
     void engineMaterialCheck(const DrawCall& d, const DrawRegs& r, DrawAnalysis& a) {
-        const auto c = native::engineMaterial(d.engineCheck-1);
+        const auto source = a.materialSource;
+        const auto c = a.materialOrdered ? a.materialOrdered : source;
         if (!c && (!a.psm || !a.psm->gameName ||
             a.psm->gameName->rfind("r_o1dst_m(vr)2ds.fxo",0) != 0)) return;
-        std::string first, detail;
+        std::string first, detail, fallback;
+        std::string captureChange;
+        if (source && a.materialOrdered) {
+            auto changed = [&](const auto& before, const auto& after, const char* stage) {
+                for (const auto& [pc,words] : before) {
+                    const auto it = after.find(pc);
+                    if (it != after.end())
+                        for (size_t i = 0; i < std::min(words.size(),it->second.size()); ++i)
+                            if (words[i] != it->second[i]) {
+                                char b[256];
+                                std::snprintf(b,sizeof b,"%s code 0x%llx load 0x%x[%zu] captured=%u ordered=%u",
+                                    stage,(unsigned long long)(stage[0] == 'P' ? source->scene->ps.code : source->scene->vs.code),
+                                    pc,i,words[i],it->second[i]);
+                                captureChange = b;
+                                return;
+                            }
+                }
+            };
+            changed(source->psLoads,c->psLoads,"PS");
+            if (captureChange.empty()) changed(source->vsLoads,c->vsLoads,"VS");
+        }
         auto difference = [&](const std::string& s) {
             if (first.empty()) first = s;
             if (detail.size() < 3000) detail += s + "; ";
@@ -6464,9 +6496,12 @@ void main() {
         auto label = [](const char* stage, uint32_t pc, size_t i) {
             char b[80]; std::snprintf(b,sizeof b,"%s 0x%x[%zu]",stage,pc,i); return std::string(b);
         };
-        if (!c) difference("capture gone");
+        if (!c) fallback = "capture gone";
         else if (c->failure != native::MaterialWhy::direct)
-            difference("capture decode failed, reason "+std::to_string(uint32_t(c->failure)));
+            fallback = "capture decode failed, reason "+std::to_string(uint32_t(c->failure));
+        else if (!a.materialOrdered) fallback = "ordered constants unavailable";
+        else if (!a.vsLoads || !a.psLoads || !a.nativeLoads)
+            fallback = "reference load maps unavailable (warmup)";
         else {
             bool sharedTry = R().worker_;
             const auto start = std::chrono::steady_clock::now();
@@ -6489,6 +6524,8 @@ void main() {
                     for (size_t i = 0; i < words.size(); ++i) eq(label(stage,pc,i),p.data[it->second+i],words[i]);
                 }
             };
+            eq("VS code",a.vs.launch.entry,c->scene->vs.code);
+            eq("PS code",a.ps.launch.entry,c->scene->ps.code);
             rawLoads(c->vsLoads,a.vs,a.vsLoads,"VS load");
             rawLoads(c->psLoads,a.ps,a.psLoads,"PS load");
             rawLoads(c->vsDescriptors,a.vs,a.vsLoads,"VS descriptor");
@@ -6519,8 +6556,8 @@ void main() {
             native::engineMaterialBuildTime(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now()-start).count()));
             if (!rb) {
-                if (first.empty()) difference("reference native inputs unavailable (including load-map warmup)");
-            } else if (!db) difference("direct native inputs unavailable");
+                if (first.empty()) fallback = "reference native inputs unavailable";
+            } else if (!db) fallback = "direct native inputs unavailable";
             else {
                 auto values = [&](const auto& values, const auto& load, const char* stage) {
                     for (const auto& [pc,words] : values) {
@@ -6627,7 +6664,19 @@ void main() {
             }
         }
         std::lock_guard checkLock(materialCheckMutex_);
-        ++materialCheckCounts_[first.empty() ? 0 : 1];
+        ++materialCheckCounts_[!first.empty() ? 1 : !fallback.empty() ? 2 : 0];
+        if (!captureChange.empty()) {
+            ++materialCheckChanged_;
+            if (materialCheckChanged_ <= 20)
+                std::fprintf(stderr,"[native] engine material capture changed: id %u: %s\n",
+                    d.engineCheck-1,captureChange.c_str());
+        }
+        if (first.empty() && !fallback.empty()) {
+            ++materialCheckFallbacks_[fallback];
+            if (++materialCheckFallbackDetails_ <= 20)
+                std::fprintf(stderr,"[native] engine material check fallback: id %u: %s\n",
+                    d.engineCheck-1,fallback.c_str());
+        }
         if (!first.empty()) {
             if (materialCheckFirst_.empty()) materialCheckFirst_ = first;
             if (++materialCheckDetails_ <= 20) std::fprintf(stderr,"[native] engine material check difference: id %u: %s\n",
@@ -6636,14 +6685,20 @@ void main() {
         const auto now = std::chrono::steady_clock::now();
         if (now-materialCheckLast_ >= std::chrono::seconds(10)) {
             materialCheckLast_ = now;
-            std::fprintf(stderr,"[native] engine material check: %llu same, %llu differ (first difference: %s)\n",
+            std::fprintf(stderr,"[native] engine material check: %llu same, %llu differ, %llu fallback, %llu capture constants changed (first difference: %s)\n",
                 (unsigned long long)materialCheckCounts_[0],(unsigned long long)materialCheckCounts_[1],
+                (unsigned long long)materialCheckCounts_[2],(unsigned long long)materialCheckChanged_,
                 materialCheckFirst_.empty() ? "none" : materialCheckFirst_.c_str());
+            for (const auto& [why,n] : materialCheckFallbacks_)
+                std::fprintf(stderr,"[native] engine material check fallback: %llu %s\n",
+                    (unsigned long long)n,why.c_str());
             materialCheckFirst_.clear();
         }
     }
     std::mutex materialCheckMutex_;
-    uint64_t materialCheckCounts_[2] = {}, materialCheckDetails_ = 0;
+    uint64_t materialCheckCounts_[3] = {}, materialCheckDetails_ = 0, materialCheckFallbackDetails_ = 0;
+    uint64_t materialCheckChanged_ = 0;
+    std::map<std::string,uint64_t> materialCheckFallbacks_;
     std::string materialCheckFirst_;
     std::chrono::steady_clock::time_point materialCheckLast_ = std::chrono::steady_clock::now();
 
@@ -8462,6 +8517,7 @@ void main() {
         std::vector<BufRes> vsRes, psRes;
         uint64_t resEpoch = 0;
         bool nativeLoads = false; // psLoads and vsLoads are set (a native pass claims the draw)
+        std::shared_ptr<const native::EngineMaterial> materialSource, materialOrdered; // CHECK snapshots
         bool compareChosen = false; // LPN_NATIVE_COMPARE: this draw is compared (compareChoose)
         std::shared_ptr<const std::map<uint64_t, uint32_t>> psLoads, vsLoads; // pc -> data offset
     };
@@ -8473,6 +8529,7 @@ void main() {
         gcn::LaunchState vs, ps; // a dispatch's launch is vs
         GraphicsState gs{};
         DrawAnalysis* out = nullptr;
+        std::shared_ptr<const native::EngineMaterial> materialSource; // CHECK: pin before worker handoff
         bool fedCheck = false;          // LPN_ENGINE_FEED_CHECK: regVs/regPs are the registers' launches
         gcn::LaunchState regVs, regPs;
     };
@@ -8889,6 +8946,8 @@ void main() {
         DrawAnalysis& a = *j.out;
         a.nativeLoads = false;
         a.psLoads.reset(), a.vsLoads.reset();
+        a.materialSource = j.materialSource;
+        a.materialOrdered = j.materialSource ? native::engineMaterialOrdered(*j.materialSource,c.read) : nullptr;
         if (j.kind == DrawJob::kDispatch) {
             CachedProgram* csc = analyzed(c, j.vs, 0);
             if (!csc) return;
