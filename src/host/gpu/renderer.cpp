@@ -5943,11 +5943,11 @@ void main() {
             return lost("its targets");
         }
         nativeFixed(r, nd);
-        auto loads = [](const std::map<uint32_t, std::vector<uint32_t>>& values) {
+        auto loads = [](const native::EngineLoads& values) {
             return [&values](uint32_t pc, uint32_t* out, uint32_t n) {
-                const auto it = values.find(pc);
-                if (it == values.end() || n > it->second.size()) return false;
-                std::memcpy(out, it->second.data(), 4u * n);
+                const native::EngineLoads::Entry* it = values.find(pc);
+                if (!it || n > it->n) return false;
+                std::memcpy(out, it->v, 4u * n);
                 return true;
             };
         };
@@ -6405,9 +6405,11 @@ void main() {
             }
             (void)base;
         }
-        auto loads = [&](const std::map<uint32_t, std::vector<uint32_t>>& m, const std::function<bool(uint32_t, uint32_t*, uint32_t)>& f,
+        auto loads = [&](const native::EngineLoads& m, const std::function<bool(uint32_t, uint32_t*, uint32_t)>& f,
                          const char* stage) {
-            for (const auto& [pc, vals] : m) {
+            for (const native::EngineLoads::Entry& e : m) {
+                const uint32_t pc = e.pc;
+                const std::span<const uint32_t> vals(e.v, e.n);
                 std::vector<uint32_t> got(vals.size());
                 if (!f || !f(pc, got.data(), uint32_t(got.size()))) {
                     std::snprintf(b, sizeof b, "%s load 0x%x missing; ", stage, pc);
@@ -8581,13 +8583,19 @@ void main() {
             const uint64_t cap = native::engineFeedCaptureNs(), pre = native::enginePrepassCaptureNs();
             std::fprintf(stderr, "[prof] engine feed: capturing %.2f ms/s on the game's threads (prepass %.2f ms/s more), feeding %.2f ms/s on the analysis thread\n",
                          (cap - st.capFrom) / 1e6 / secs, (pre - st.preFrom) / 1e6 / secs, st.ns / 1e6 / secs);
+            uint64_t parts[6];
+            native::engineCapturePartNs(parts);
+            auto part = [&](int i) { return (parts[i] - st.partFrom[i]) / 1e6 / secs; };
+            std::fprintf(stderr, "[prof] engine capture ms/s: prepass shaders %.2f, alloc %.2f, decode %.2f, publish %.2f; scene before %.2f, after %.2f\n",
+                         part(0), part(1), part(2), part(3), part(4), part(5));
+            std::copy(std::begin(parts), std::end(parts), st.partFrom);
             st.capFrom = cap, st.preFrom = pre, st.ns = 0, st.profFrom = now;
         }
     }
     struct {
         uint64_t counts[7] = {};
         std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now(), profFrom = last;
-        uint64_t ns = 0, capFrom = 0, preFrom = 0; // LPN_PROFILE
+        uint64_t ns = 0, capFrom = 0, preFrom = 0, partFrom[6] = {}; // LPN_PROFILE
     } feedStats_;
     // On a worker: analyses one draw or dispatch into its DrawAnalysis.
     void runJob(AnalysisCtx& c, DrawJob& j) {

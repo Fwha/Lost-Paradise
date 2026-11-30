@@ -147,6 +147,8 @@ inline thread_local uint32_t tEngineFeedDrawId = 0;  // id + 1
 void engineFeedDrawSeen(bool agreed);
 uint64_t engineFeedCaptureNs(); // LPN_PROFILE: game threads' time capturing, in all
 uint64_t enginePrepassCaptureNs(); // LPN_PROFILE: the same for the prepass's captures
+// LPN_PROFILE: prepass shaders, allocation, decoding, publishing; scene before, after drawIndex.
+void engineCapturePartNs(uint64_t out[6]);
 // A capture's tables at addresses of their own: kFeedBase + its ring slot * kFeedCaptureBytes +
 // the stage (0 VS, 1 PS) * kFeedStageBytes, served from the capture itself (no copies: the ring
 // keeps a capture for ~kScenes draws, seconds of play, long after its analysis).
@@ -172,6 +174,34 @@ bool feedRead(uint64_t addr, void* dst, size_t size);
 // arguments, when it cannot).
 constexpr uint32_t kEnginePrepassTag = 0x5052504C; // "LPRP"
 inline thread_local uint32_t tEnginePrepassId = 0;   // id + 1
+// Load pc: the values it reads (a few per shader; flat, so a capture is one allocation).
+struct EngineLoads {
+    struct Entry {
+        uint32_t pc = 0, n = 0;
+        uint32_t v[16] = {};
+    };
+    Entry entries[16];
+    uint32_t count = 0;
+    const Entry* find(uint32_t pc) const {
+        for (uint32_t i = 0; i < count; ++i)
+            if (entries[i].pc == pc) return &entries[i];
+        return nullptr;
+    }
+    // A new or existing entry for pc, holding n values (null when full or n is too many).
+    Entry* put(uint32_t pc, uint32_t n) {
+        Entry* e = const_cast<Entry*>(find(pc));
+        if (!e) {
+            if (count == 16) return nullptr;
+            e = &entries[count++];
+            e->pc = pc;
+        }
+        if (n > 16) return nullptr;
+        e->n = n;
+        return e;
+    }
+    const Entry* begin() const { return entries; }
+    const Entry* end() const { return entries + count; }
+};
 struct EnginePrepass {
     std::string vsName, psName;
     EngineSceneDraw stages;
@@ -185,7 +215,7 @@ struct EnginePrepass {
     };
     std::vector<Input> vertex;
     std::vector<Image> images;
-    std::map<uint32_t, std::vector<uint32_t>> vsLoads, psLoads; // load pc: the values it reads
+    EngineLoads vsLoads, psLoads;
     uint32_t count = 0, first = 0, baseVertex = 0;
     uint32_t indexWord = 0, indexModifier = 0;
     uint64_t indexAddr = 0;
