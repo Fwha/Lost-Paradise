@@ -583,3 +583,16 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
   archive, `lpn-par extract`), any blend state and vertex layout: 0 px / within 1/255
   (~14,000 draws). `LPN_CHARACTER_HFLASH=0` off.
 - Material role 36 `r_o1dut_m(vr)2du`: within 1/255 (~3,300 draws).
+
+### Stage 5: where the time goes, and the recorder lock
+
+- docs/engine/stage5-plan.md maps the PM4 work native draws still cost. Building engine-fed
+  materials straight from the engine's data (branch claude/native-renderer-stage5a, unmerged)
+  matched (~375k draws, a handful of differences in one scene change) but saved nothing per draw:
+  the material constants must be read through the ordered memory view, and that decode cost as
+  much as the analysis it replaced.
+- Fwha's busy-town profile showed the game's main thread ~28% busy and the GPU ~11 ms of a 22 ms
+  frame: the recorder threads were the critical path, waiting ~29 ms a frame (summed) on `m_`.
+  Native draws now record their commands after releasing `m_`, with a recorder-local image memo;
+  LPN_PROFILE attributes start-overs and exclusive-lock time to their causes. Busy town went from
+  ~45-48 to ~51-58 fps; lock waiting 5-17 ms, native building 12-22 ms (summed) per frame.
