@@ -312,6 +312,12 @@ void endOfPipe(uint64_t addr, uint32_t dataSel, uint32_t intSel, uint32_t dataLo
     });
 }
 
+// The first walker pins its decision and record until the recorder takes this exact NOP.
+// Rechecking on the recorder could skip/consume a different number of analyses after a policy
+// change or ring rollover. The key is the queued packet, not an id that another submission reuses.
+std::mutex gMaterialDecisionMutex;
+std::unordered_map<const uint32_t*, std::shared_ptr<const native::EngineMaterial>> gMaterialDecisions;
+
 void execute(const uint32_t* p, const uint32_t* end, Pm4Stats* st, int depth) {
     while (p < end) {
         const uint32_t h = *p;
@@ -377,6 +383,67 @@ void execute(const uint32_t* p, const uint32_t* end, Pm4Stats* st, int depth) {
                     } else {
                         std::memset(tOrigin, 0, sizeof tOrigin);
                     }
+
+                } else if (count + 1 >= 5 && b[0] >= native::kEngineMaterialTag && b[0] <= native::kEngineMaterialTag + 2) {
+                    DrawCall d{DrawCall::kIndexed};
+                    d.count = b[2], d.indexAddr = address(b[3],b[4]);
+                    std::shared_ptr<const native::EngineMaterial> pinned;
+                    if (b[0] == native::kEngineMaterialTag + 2) {
+                        std::lock_guard lock(gMaterialDecisionMutex);
+                        pinned = gMaterialDecisions.at(b);
+                    }
+                    const auto scene = pinned ? pinned->scene : native::engineScene(b[1]);
+                    if (scene && scene->count) {
+                        if (!tDry) native::engineFeedDrawSeen(scene->count == d.count && scene->indexAddr == d.indexAddr);
+                        d.count = scene->count, d.indexAddr = scene->indexAddr;
+                        applyFixed(scene->fixed);
+                    }
+                    if (b[0] == native::kEngineMaterialTag) {
+                        auto c = native::engineMaterial(b[1]);
+                        native::MaterialWhy why = native::MaterialWhy::capture;
+                        bool accept = false;
+                        if (c) {
+                            why = c->failure;
+                            if (why == native::MaterialWhy::direct) {
+                                why = native::engineMaterialAllowed() ? native::MaterialWhy::state : native::MaterialWhy::policy;
+                                accept = scene && c->scene == scene && c->count == d.count && c->indexAddr == d.indexAddr &&
+                                    !geometryShaderDraw(d) && !gListeners.empty() &&
+                                    std::all_of(gListeners.begin(),gListeners.end(),
+                                        [&](DrawListener* l) { return l->engineMaterialAccepts(*c,*tRegs); });
+                            }
+                        }
+                        if (accept) {
+                            std::lock_guard lock(gMaterialDecisionMutex);
+                            gMaterialDecisions[b] = std::move(c);
+                        } else {
+                            native::engineMaterialNote(why);
+                        }
+                        const_cast<uint32_t*>(b)[0] = native::kEngineMaterialTag + (accept ? 2 : 1);
+                    }
+                    std::memset(tOrigin,0,sizeof tOrigin);
+                    tOrigin[0] = 0x3700;
+                    if (b[0] == native::kEngineMaterialTag + 1) {
+                        tEngineCheck = b[1] + 1;
+                        draw(d,st); // identical to the ordinary feed path, on both walkers
+                    } else if (!tDry) {
+                        std::shared_ptr<const native::EngineMaterial> c;
+                        {
+                            std::lock_guard lock(gMaterialDecisionMutex);
+                            c = gMaterialDecisions.at(b);
+                            gMaterialDecisions.erase(b);
+                        }
+                        auto state = std::make_shared<EngineMaterialState>();
+                        state->capture = std::move(c);
+                        std::memcpy(state->sh[0],&tRegs->sh[sh::kSpiShaderPgmLoVs],sizeof state->sh[0]);
+                        std::memcpy(state->sh[1],&tRegs->sh[sh::kSpiShaderPgmLoPs],sizeof state->sh[1]);
+                        d.engineMaterial = std::move(state);
+                        d.origin[0] = 0x3700;
+                        tEngineCheck = 0;
+                        ++st->draws;
+                        for (DrawListener* l : gListeners) l->onEngineMaterial(d,*tRegs);
+                    }
+                    if (!tDry) const_cast<uint32_t*>(b)[0] = native::kEngineMaterialTag; // safe to resubmit
+                    std::memset(tOrigin,0,sizeof tOrigin);
                 } else if (count + 1 >= 5 && b[0] == native::kEngineFeedDrawTag) {
                     // LPN_ENGINE_FEED: the draw, from the engine's capture (the NOP's arguments, the
                     // game's, only when the capture is gone), carrying the capture as the scene check's do.

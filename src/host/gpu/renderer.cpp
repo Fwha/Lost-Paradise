@@ -51,6 +51,8 @@ struct iovec {
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <sstream>
+#include <type_traits>
 #include <thread>
 #include <tuple>
 #include <cinttypes>
@@ -1195,6 +1197,10 @@ public:
             engineDraw(d.count, r);
             return;
         }
+        if (d.kind == DrawCall::kEngineMaterial) {
+            if (!engineMaterialDraw(d,r)) engineMaterialFallback(d,r,held);
+            return;
+        }
         if (d.kind == DrawCall::kEnginePrepass) { // onEnginePrepass's, in a segment: no analysis
             enginePrepassDraw(d.groups[0], d, r);
             return;
@@ -1346,6 +1352,10 @@ public:
         nativeOn_ = displaySettings().nativeRenderer;
         // The engine prepass only where the native prepass draws (not with an upscaler: it reads the camera from these draws).
         native::setEnginePrepassAllowed(nativeOn_ && !upOn_ && compareWith_.empty());
+        native::setEngineMaterialAllowed(nativeOn_ && !upOn_ && !computeOnly_ && compareWith_.empty() &&
+            frame_ + 1 != traceFrame_ && frame_ + 1 != timingFrame_ && !passMap_.active() &&
+            !native::engineSceneCheckOn() && !native::engineFixedCheckOn() && !native::enginePrepassCheckOn() &&
+            !std::getenv("LPN_ENGINE_FEED_CHECK") && !std::getenv("LPN_SKIP_PS") && !std::getenv("LPN_MATERIAL_OFF"));
         // Anisotropic Filtering changed: remembered bindings hold the old samplers.
         if (const int a = displaySettings().anisotropy; a != anisoSeen_) anisoSeen_ = a, ++imageGen_;
         ++frame_;
@@ -1533,6 +1543,16 @@ public:
             std::fprintf(stderr, "[prof] t=%.1f native draws %.0f (%.0f declined, %.0f started over): building %.2f ms, recording %.2f ms, in all %.2f ms (summed) per frame\n",
                          profile::seconds(), R().prof_.native[0] / n, R().prof_.native[1] / n, R().prof_.native[2] / n,
                          R().prof_.native[3] / 1e6 / n, R().prof_.native[4] / 1e6 / n, R().prof_.native[5] / 1e6 / n);
+        if (native::engineMaterialOn() || native::engineMaterialCheckOn()) {
+            const auto p = native::takeEngineMaterialProfile();
+            static const char* const why[] = {"direct","capture/other variant","shaders","stages","fetch","constants",
+                                             "policy","state","resources","pass","ring"};
+            std::fprintf(stderr,"[prof] t=%.1f engine material draws direct %.1f, building %.2f ms (summed) per frame; fallbacks",
+                         profile::seconds(),p.draws[0]/n,p.buildNs/1e6/n);
+            for (size_t i = 1; i < native::kMaterialWhyCount; ++i)
+                if (p.draws[i]) std::fprintf(stderr," %s=%.1f",why[i],p.draws[i]/n);
+            std::fprintf(stderr,"\n");
+        }
         std::fprintf(stderr, "[prof] t=%.1f VRAM copies %zu: %.1f allocations, %.2f evictions (%.1f freed, %.2f found none) per frame\n",
                      profile::seconds(), vram_.size(), R().prof_.vramAllocs / n, R().prof_.vramEvicts / n, R().prof_.vramFreed / n,
                      R().prof_.vramEvictsEmpty / n);
@@ -5710,6 +5730,237 @@ void main() {
         nd.depthBias = rs.depthBiasEnable;
     }
 
+
+    // The PM4 walker calls this only for a complete role-1 record. Resource availability and the
+    // pass itself remain authoritative at recording time; a late decline has a private analysed
+    // fallback and never consumes an item from the ordinary analysis FIFO.
+    bool engineMaterialAccepts(const native::EngineMaterial& c, const GpuRegs& gr) override {
+        if (!native::engineMaterialAllowed() || !gcn::genericTranslation()) return false;
+        const uint32_t* r = gr.ctx;
+        const uint32_t mask = r[reg::kCbTargetMask] & r[reg::kCbShaderMask];
+        if (((r[reg::kCbColorControl] >> 4) & 7) != 1 || (r[reg::kDbRenderControl] & 0x1C) ||
+            !(mask & 0xF) || !(mask & 0xF0) || (mask >> 8) || !(r[reg::kDbZInfo] & 3) ||
+            !(r[reg::kPaClVteCntl] & 0xF) || (r[reg::kPaSuScModeCntl] & (3u << 11)) ||
+            gr.uconfig[reg::kPrimitiveType] != 4 || gr.numInstances > 1 || gr.indexType > 1 ||
+            !c.count || !c.indexAddr) return false;
+        for (uint32_t i = 0; i < 2; ++i) {
+            const uint32_t info = r[reg::kCbColorBase+i*reg::kCbColorStride+::gpu::ctx::kCbColorInfo];
+            if (!((info >> 2) & 31) || colorFormat((info >> 2) & 31,(info >> 8) & 7) == VK_FORMAT_UNDEFINED) return false;
+        }
+        auto stage = [&](const native::EngineStage& s, uint32_t code, uint32_t rsrc2) {
+            if (s.code != shaderAddress(gr,code)) return false;
+            const uint32_t n = (gr.sh[rsrc2] >> 1) & 31;
+            if (n > 16 || 4ull*s.table.size() > native::kFeedStageBytes) return false;
+            uint32_t known = s.sgprKnown;
+            for (uint32_t i = 0; i < s.pointerCount; ++i) {
+                const auto& p = s.pointers[i];
+                if (p.sgpr >= 15 || p.dword >= s.table.size()) return false;
+                known |= 3u << p.sgpr;
+            }
+            return (known & ((1u << n)-1)) == (1u << n)-1;
+        };
+        return stage(c.scene->vs,reg::kPgmLoVs,reg::kRsrc2Vs) && stage(c.scene->ps,reg::kPgmLoPs,reg::kRsrc2Ps);
+    }
+    void onEngineMaterial(const DrawCall& d, const GpuRegs& gr) override {
+        DrawCall e = d;
+        e.kind = DrawCall::kEngineMaterial;
+        std::unique_ptr<DrawAnalysis> held;
+        if (recordThreads_ && !computeOnly_ && frame_ != traceFrame_ && frame_ != timingFrame_) {
+            addToSegment(e,gr,held);
+            return;
+        }
+        if (recordThreads_) drainSegments(0);
+        Recycle recycle{*this,held};
+        std::lock_guard lock(m_);
+        recordDraw(e,DrawRegs::of(gr),held);
+    }
+    bool engineMaterialBuild(const native::EngineMaterial& c, const DrawCall& d, const DrawRegs& r,
+                             native::Draw& nd, Surface** written, Surface*& depthWritten) {
+        nd.vsName = &c.vsName, nd.psName = &c.psName;
+        nd.primitive = r.prim, nd.count = d.count, nd.instances = std::max(r.numInstances,1u);
+        uint8_t swap[8] = {}, comps[8] = {};
+        for (uint32_t i = 0; i < 8; ++i) {
+            const uint32_t info = r.ctx[reg::kCbColorBase+i*reg::kCbColorStride+::gpu::ctx::kCbColorInfo];
+            gcn::LaunchState l;
+            psTargetLaunch(l,i,(info >> 2) & 31,(info >> 8) & 7,info);
+            swap[i] = l.colorSwap[i], comps[i] = l.colorComps[i];
+        }
+        if (!nativeTargets(r,swap,comps,nd,written,depthWritten)) return false;
+        nativeFixed(r,nd);
+        auto loads = [](const auto& m) {
+            return [&m](uint32_t pc, uint32_t* out, uint32_t n) {
+                const auto it = m.find(pc);
+                if (it == m.end() || n > it->second.size()) return false;
+                std::memcpy(out,it->second.data(),4u*n);
+                return true;
+            };
+        };
+        auto offsets = [](const auto& m) {
+            return [&m](uint32_t pc) -> int64_t {
+                const auto it = m.find(pc);
+                return it == m.end() ? -1 : int64_t(it->second);
+            };
+        };
+        nd.vsLoad = loads(c.vsLoads), nd.load = loads(c.psLoads);
+        nd.vsOffset = offsets(c.vsOffsets), nd.psOffset = offsets(c.psOffsets);
+        nd.vsData = c.vsData.data(), nd.vsSize = c.vsData.size();
+        nd.psData = c.psData.data(), nd.psSize = c.psData.size();
+        // No module identities: the material pass must resolve this record's offsets itself.
+        auto buffer = [&](uint64_t base, uint64_t bytes, native::Buffer& b) {
+            VkDeviceSize off = 0;
+            if (!vramBuffer(base,bytes,b.buffer,off) && !guestBuffer(base,bytes,b.buffer,off)) return false;
+            b.offset = off & ~(storageAlign_-1);
+            b.byteOffset = uint32_t(off-b.offset);
+            b.range = std::min<VkDeviceSize>(bytes+b.byteOffset,vk_.props.limits.maxStorageBufferRange);
+            return true;
+        };
+        for (const auto& in : c.vertex) {
+            gcn::BufferResource b{};
+            std::memcpy(b.sharp,in.sharp,sizeof b.sharp);
+            native::VertexBuffer vb;
+            vb.slot = int32_t(in.slot), vb.components = in.components, vb.indexVgpr = in.indexVgpr;
+            vb.offset = in.offset, vb.pc = 8; // this pair's s_swappc fetch site
+            vb.stride = b.stride(), vb.records = b.numRecords();
+            vb.dfmt = (b.sharp[3] >> 15) & 15, vb.nfmt = (b.sharp[3] >> 12) & 7;
+            vb.dstSel = b.sharp[3] & 0xFFF;
+            if (!buffer(b.base(),bindSize(b),vb.data)) return false;
+            nd.vertex.push_back(vb);
+        }
+        R().sampledSurfaces_.clear();
+        for (const auto& image : c.images) {
+            gcn::ImageResource im{};
+            std::memcpy(im.t,image.t,sizeof im.t);
+            std::memcpy(im.s,image.s,sizeof im.s);
+            im.pc = image.pc;
+            const ImageBinding b = resolveImage(im);
+            native::Texture t;
+            t.view = b.view, t.sampler = b.sampler;
+            t.scale[0] = b.scale[0], t.scale[1] = b.scale[1];
+            t.address = im.base(), t.width = im.width(), t.height = im.height(), t.pc = image.pc;
+            nd.textures.push_back(t);
+        }
+        nd.indexed = true;
+        nd.indexType = r.indexType ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
+        nd.firstIndex = d.indexOffset;
+        return buffer(d.indexAddr,uint64_t(d.indexOffset+d.count)*(r.indexType ? 4 : 2),nd.index);
+    }
+    bool engineMaterialDraw(const DrawCall& d, const DrawRegs& r) {
+        if (R().worker_ && !ringFits(1 << 12)) {
+            native::engineMaterialNote(native::MaterialWhy::ring);
+            return false;
+        }
+        const auto& c = *d.engineMaterial->capture;
+        const native::Claim claim = native::claim(c.psName);
+        bool sharedTry = R().worker_;
+        const auto start = std::chrono::steady_clock::now();
+        struct Time {
+            std::chrono::steady_clock::time_point start;
+            bool done = false;
+            void stop() {
+                if (done) return;
+                done = true;
+                native::engineMaterialBuildTime(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-start).count()));
+            }
+            ~Time() { stop(); }
+        } time{start};
+    retry:
+        R().abort_ = false;
+        WLock wl(*this,sharedTry);
+        native::Draw nd;
+        Surface* written[8] = {};
+        Surface* depthWritten = nullptr;
+        const bool built = engineMaterialBuild(c,d,r,nd,written,depthWritten);
+        if (built) {
+            for (Surface* sf : written) if (sf) gpuWrote(*sf);
+            if (depthWritten) gpuWrote(*depthWritten);
+        }
+        if (R().abort_) {
+            wl.unlock();
+            sharedTry = false;
+            ++R().prof_.sharedRetries;
+            goto retry;
+        }
+        if (!built) {
+            native::engineMaterialNote(native::MaterialWhy::resources);
+            return false;
+        }
+        time.stop();
+        if (!R().worker_ && !ringFits(1 << 12)) flush();
+        begin();
+        NativeGpu gpu(*this);
+        if (!claim.pass || !claim.pass->draw(claim.role,nd,gpu)) {
+            native::engineMaterialNote(native::MaterialWhy::pass);
+            return false;
+        }
+        auto& wrote = R().nativeWrote_;
+        wrote.clear();
+        for (Surface* sf : written) if (sf) wrote.push_back(sf->img.image);
+        if (depthWritten) wrote.push_back(depthWritten->img.image);
+        nativeDrawn(nullptr,nullptr,&wrote);
+        native::engineMaterialNote(native::MaterialWhy::direct);
+        return true;
+    }
+    // Rare late resource/pass declines still draw. This analysis is private to this recorder and
+    // reads the pinned capture's tables, so it cannot disturb the analysis workers or their FIFO.
+    // Its DrawAnalysis goes through the normal recorder/recycling lifetime (including deferred
+    // uploads); never keep stack-backed programs after returning.
+    void engineMaterialFallback(const DrawCall& d, const DrawRegs& r, std::unique_ptr<DrawAnalysis>& held) {
+        const auto& c = *d.engineMaterial->capture;
+        GpuRegs gr;
+        std::memcpy(gr.ctx,r.ctx,sizeof gr.ctx);
+        std::memcpy(&gr.sh[reg::kPgmLoVs],d.engineMaterial->sh[0],sizeof d.engineMaterial->sh[0]);
+        std::memcpy(&gr.sh[reg::kPgmLoPs],d.engineMaterial->sh[1],sizeof d.engineMaterial->sh[1]);
+        gr.uconfig[reg::kPrimitiveType] = r.prim;
+        gr.indexType = r.indexType, gr.numInstances = r.numInstances;
+        Profiler localProfile;
+        DrawJob j;
+        prepareDraw(gr,j,&localProfile);
+        held = std::make_unique<DrawAnalysis>();
+        DrawAnalysis& a = *held;
+        if (j.kind == DrawJob::kDraw) {
+            auto stage = [&](const native::EngineStage& s, gcn::LaunchState& l, uint32_t which) {
+                for (uint32_t i = 0; i < 16; ++i) if (s.sgprKnown >> i & 1) l.userData[i] = s.sgpr[i];
+                for (uint32_t i = 0; i < s.pointerCount; ++i) {
+                    const auto& p = s.pointers[i];
+                    const uint64_t at = native::feedTable(c.id,which,p.dword);
+                    l.userData[p.sgpr] = uint32_t(at), l.userData[p.sgpr+1] = uint32_t(at >> 32);
+                }
+            };
+            stage(c.scene->vs,j.vs,0), stage(c.scene->ps,j.ps,1);
+            const gcn::ReadMemory read = [&](uint64_t at, void* out, size_t bytes) {
+                if (!native::feedAddress(at)) return readGuest(at,out,bytes);
+                for (uint32_t s = 0; s < 2; ++s) {
+                    const auto& table = s ? c.scene->ps.table : c.scene->vs.table;
+                    const uint64_t base = native::feedTable(c.id,s,0);
+                    if (at >= base && at-base <= 4ull*table.size() && bytes <= 4ull*table.size()-(at-base)) {
+                        std::memcpy(out,reinterpret_cast<const uint8_t*>(table.data())+(at-base),bytes);
+                        return true;
+                    }
+                }
+                return false;
+            };
+            a.vs = gcn::analyze(j.vs,read), a.ps = gcn::analyze(j.ps,read);
+            {
+                std::lock_guard lock(shadersMutex_);
+                a.vsm = shader(a.vs,0), a.psm = shader(a.ps,kPsBindingBase);
+            }
+            a.ok = a.vs.launch.entry && a.ps.launch.entry;
+            if (nativeClaimed(a)) {
+                auto vs = std::make_shared<std::map<uint64_t,uint32_t>>();
+                auto ps = std::make_shared<std::map<uint64_t,uint32_t>>();
+                loadMap(a.vs,*vs), loadMap(a.ps,*ps);
+                a.vsLoads = std::move(vs), a.psLoads = std::move(ps), a.nativeLoads = true;
+            }
+            a.ctxHash = hashBytes(r.ctx,::gpu::kContextRegs*sizeof(uint32_t));
+        }
+        DrawCall ordinary = d;
+        ordinary.kind = DrawCall::kIndexed;
+        ordinary.engineMaterial.reset();
+        ordinary.engineCheck = 0;
+        recordDraw(ordinary,r,held);
+    }
+
     // LPN_ENGINE_PREPASS (native/engine_capture.h): a list prepass draw the engine described, drawn
     // natively from the capture (Codex's design): its vertex inputs, constants and textures from the
     // engine's state, its targets and fixed-function state from the registers. In a segment with the
@@ -6187,6 +6438,215 @@ void main() {
         for (const auto& [what, n] : st.sgprBy)
             std::fprintf(stderr, "[native] scene check:   %llu x %s differ\n", (unsigned long long)n, what.c_str());
     }
+
+    // CHECK records no candidate, marks no GPU writes and never calls a native pass. Restore the
+    // caller's dependency scratch list. Compare fields, not padding in Draw or Vulkan structs.
+    void engineMaterialCheck(const DrawCall& d, const DrawRegs& r, DrawAnalysis& a) {
+        const auto c = native::engineMaterial(d.engineCheck-1);
+        if (!c && (!a.psm || !a.psm->gameName ||
+            a.psm->gameName->rfind("r_o1dst_m(vr)2ds.fxo",0) != 0)) return;
+        std::string first, detail;
+        auto difference = [&](const std::string& s) {
+            if (first.empty()) first = s;
+            if (detail.size() < 3000) detail += s + "; ";
+        };
+        auto eq = [&](const std::string& name, auto x, auto y) {
+            if constexpr (std::is_same_v<decltype(x),float>) {
+                if (std::bit_cast<uint32_t>(x) == std::bit_cast<uint32_t>(y)) return;
+            } else if (x == y) return;
+            std::ostringstream s;
+            s << name << " analysed=";
+            if constexpr (std::is_integral_v<decltype(x)>) s << +x; else s << x;
+            s << " direct=";
+            if constexpr (std::is_integral_v<decltype(y)>) s << +y; else s << y;
+            difference(s.str());
+        };
+        auto label = [](const char* stage, uint32_t pc, size_t i) {
+            char b[80]; std::snprintf(b,sizeof b,"%s 0x%x[%zu]",stage,pc,i); return std::string(b);
+        };
+        if (!c) difference("capture gone");
+        else if (c->failure != native::MaterialWhy::direct)
+            difference("capture decode failed, reason "+std::to_string(uint32_t(c->failure)));
+        else {
+            bool sharedTry = R().worker_;
+            const auto start = std::chrono::steady_clock::now();
+        retry:
+            R().abort_ = false;
+            WLock wl(*this,sharedTry);
+            const auto sampled = R().sampledSurfaces_;
+            native::Draw ref, direct;
+            Surface *rw[8] = {}, *dw[8] = {}, *rd = nullptr, *dd = nullptr;
+            // A mismatching candidate must not upload unrelated textures or create surfaces in
+            // the reference's caches. Compare raw inputs first; only resolve an identical resource
+            // description. A failed raw comparison is already a difference, never a skipped check.
+            auto rawLoads = [&](const auto& expected, const gcn::Program& p, const auto& map, const char* stage) {
+                for (const auto& [pc,words] : expected) {
+                    if (!map) { difference(std::string(stage)+" load map unavailable"); break; }
+                    const auto it = map->find(p.launch.entry+pc);
+                    if (it == map->end() || it->second+words.size() > p.data.size()) {
+                        difference(label(stage,pc,0)+" missing"); continue;
+                    }
+                    for (size_t i = 0; i < words.size(); ++i) eq(label(stage,pc,i),p.data[it->second+i],words[i]);
+                }
+            };
+            rawLoads(c->vsLoads,a.vs,a.vsLoads,"VS load");
+            rawLoads(c->psLoads,a.ps,a.psLoads,"PS load");
+            rawLoads(c->vsDescriptors,a.vs,a.vsLoads,"VS descriptor");
+            rawLoads(c->psDescriptors,a.ps,a.psLoads,"PS descriptor");
+            eq("raw vertex count",a.vs.buffers.size(),c->vertex.size());
+            for (size_t i = 0; i < std::min(a.vs.buffers.size(),c->vertex.size()); ++i) {
+                const auto& x = a.vs.buffers[i]; const auto& y = c->vertex[i];
+                for (uint32_t k = 0; k < 4; ++k) eq(label("V#",uint32_t(i),k),x.sharp[k],y.sharp[k]);
+                if (!x.known || x.store || x.pc != a.vs.fetchSite || x.data+5 >= a.vs.data.size())
+                    difference("unsupported reference fetch slot "+std::to_string(i));
+                else eq("fetch control["+std::to_string(i)+"]",a.vs.data[x.data+5],
+                    y.indexVgpr | y.components << 2 | y.offset << 8);
+            }
+            eq("raw image count",a.ps.images.size(),c->images.size());
+            for (size_t i = 0; i < std::min(a.ps.images.size(),c->images.size()); ++i) {
+                const auto& x = a.ps.images[i]; const auto& y = c->images[i];
+                eq("image PC",uint32_t(x.pc-a.ps.launch.entry),y.pc);
+                for (uint32_t k = 0; k < 8; ++k) eq(label("T#",y.pc,k),x.t[k],y.t[k]);
+                for (uint32_t k = 0; k < 4; ++k) eq(label("S#",y.pc,k),x.s[k],y.s[k]);
+                if (x.storage || x.compare) difference(label("unexpected image operation",y.pc,0));
+            }
+            const bool rb = first.empty() && a.ok && a.psm && a.nativeLoads && nativeBuild(d,r,a,ref,rw,rd);
+            const bool db = rb && !R().abort_ && engineMaterialBuild(*c,d,r,direct,dw,dd);
+            R().sampledSurfaces_ = sampled;
+            if (R().abort_) {
+                wl.unlock(); sharedTry = false; goto retry;
+            }
+            native::engineMaterialBuildTime(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-start).count()));
+            if (!rb) {
+                if (first.empty()) difference("reference native inputs unavailable (including load-map warmup)");
+            } else if (!db) difference("direct native inputs unavailable");
+            else {
+                auto values = [&](const auto& values, const auto& load, const char* stage) {
+                    for (const auto& [pc,words] : values) {
+                        std::vector<uint32_t> got(words.size());
+                        if (!load || !load(pc,got.data(),uint32_t(got.size()))) {
+                            difference(label(stage,pc,0)+" missing"); continue;
+                        }
+                        for (size_t i = 0; i < words.size(); ++i) eq(label(stage,pc,i),got[i],words[i]);
+                    }
+                };
+                values(c->vsLoads,ref.vsLoad,"VS load"); values(c->psLoads,ref.load,"PS load");
+                values(c->vsDescriptors,ref.vsLoad,"VS descriptor"); values(c->psDescriptors,ref.load,"PS descriptor");
+                for (uint32_t i = 4; i < 12; ++i) eq("VS entry descriptor["+std::to_string(i)+"]",
+                    a.vs.launch.userData[i],c->scene->vs.sgpr[i]);
+                for (uint32_t i = 0; i < 8; ++i) eq("PS entry descriptor["+std::to_string(i)+"]",
+                    a.ps.launch.userData[i],c->scene->ps.sgpr[i]);
+                eq("index address",d.indexAddr,c->indexAddr); eq("index count",d.count,c->count);
+                auto buffer = [&](const std::string& name, const native::Buffer& x, const native::Buffer& y) {
+                    eq(name+".buffer",x.buffer,y.buffer); eq(name+".offset",x.offset,y.offset);
+                    eq(name+".range",x.range,y.range); eq(name+".byteOffset",x.byteOffset,y.byteOffset);
+                };
+                auto target = [&](const std::string& name, const native::Target& x, const native::Target& y) {
+                    eq(name+".view",x.view,y.view); eq(name+".image",x.image,y.image);
+                    eq(name+".format",x.format,y.format); eq(name+".width",x.width,y.width);
+                    eq(name+".height",x.height,y.height); eq(name+".address",x.address,y.address);
+                    eq(name+".swap",x.swap,y.swap); eq(name+".comps",x.comps,y.comps);
+                };
+                eq("VS name",ref.vsName ? *ref.vsName : "",direct.vsName ? *direct.vsName : "");
+                eq("PS name",ref.psName ? *ref.psName : "",direct.psName ? *direct.psName : "");
+#define MAT_EQ(f) eq(#f,ref.f,direct.f)
+                MAT_EQ(primitive); MAT_EQ(count); MAT_EQ(instances); MAT_EQ(indexed);
+                MAT_EQ(firstIndex); MAT_EQ(indexType); buffer("index",ref.index,direct.index);
+                MAT_EQ(colorCount); MAT_EQ(writeMask); MAT_EQ(blend); MAT_EQ(depthTest); MAT_EQ(depthWrite);
+                MAT_EQ(stencil); MAT_EQ(hasStencil); MAT_EQ(clipZHalf); MAT_EQ(pixelPositions);
+                MAT_EQ(upscaler); MAT_EQ(compareCopy); MAT_EQ(depthBias); MAT_EQ(cull); MAT_EQ(frontFace);
+                target("depth",ref.depth,direct.depth);
+                for (uint32_t i = 0; i < 8; ++i) {
+                    target("color["+std::to_string(i)+"]",ref.color[i],direct.color[i]);
+                    const auto& x = ref.blendState[i]; const auto& y = direct.blendState[i];
+#define MAT_BLEND(f) eq("blend["+std::to_string(i)+"]." #f,x.f,y.f)
+                    MAT_BLEND(blendEnable); MAT_BLEND(srcColorBlendFactor); MAT_BLEND(dstColorBlendFactor);
+                    MAT_BLEND(colorBlendOp); MAT_BLEND(srcAlphaBlendFactor); MAT_BLEND(dstAlphaBlendFactor);
+                    MAT_BLEND(alphaBlendOp); MAT_BLEND(colorWriteMask);
+#undef MAT_BLEND
+                    eq("written surface["+std::to_string(i)+"]",rw[i],dw[i]);
+                }
+                eq("depth written surface",rd,dd);
+                for (uint32_t i = 0; i < 4; ++i) {
+                    eq("psInputCntl["+std::to_string(i)+"]",ref.psInputCntl[i],direct.psInputCntl[i]);
+                    eq("blendConstants["+std::to_string(i)+"]",ref.blendConstants[i],direct.blendConstants[i]);
+                    eq("viewport["+std::to_string(i)+"]",ref.viewport[i],direct.viewport[i]);
+                    eq("scissor["+std::to_string(i)+"]",ref.scissor[i],direct.scissor[i]);
+                }
+                for (uint32_t i = 0; i < 2; ++i) {
+                    eq("stencilRef["+std::to_string(i)+"]",ref.stencilRef[i],direct.stencilRef[i]);
+                    eq("stencilCompare["+std::to_string(i)+"]",ref.stencilCompare[i],direct.stencilCompare[i]);
+                    eq("stencilWrite["+std::to_string(i)+"]",ref.stencilWrite[i],direct.stencilWrite[i]);
+                }
+                MAT_EQ(vkViewport.x); MAT_EQ(vkViewport.y); MAT_EQ(vkViewport.width); MAT_EQ(vkViewport.height);
+                MAT_EQ(vkViewport.minDepth); MAT_EQ(vkViewport.maxDepth);
+                MAT_EQ(depthStencil.sType); MAT_EQ(depthStencil.pNext); MAT_EQ(depthStencil.flags);
+                MAT_EQ(depthStencil.depthTestEnable); MAT_EQ(depthStencil.depthWriteEnable);
+                MAT_EQ(depthStencil.depthCompareOp); MAT_EQ(depthStencil.depthBoundsTestEnable);
+                MAT_EQ(depthStencil.stencilTestEnable); MAT_EQ(depthStencil.minDepthBounds); MAT_EQ(depthStencil.maxDepthBounds);
+#define MAT_FACE(face) \
+                MAT_EQ(depthStencil.face.failOp); MAT_EQ(depthStencil.face.passOp); \
+                MAT_EQ(depthStencil.face.depthFailOp); MAT_EQ(depthStencil.face.compareOp); \
+                MAT_EQ(depthStencil.face.compareMask); MAT_EQ(depthStencil.face.writeMask); MAT_EQ(depthStencil.face.reference)
+                MAT_FACE(front); MAT_FACE(back);
+#undef MAT_FACE
+#undef MAT_EQ
+                eq("vertex count",ref.vertex.size(),direct.vertex.size());
+                for (size_t i = 0; i < std::min(ref.vertex.size(),direct.vertex.size()); ++i) {
+                    const auto& x = ref.vertex[i]; const auto& y = direct.vertex[i];
+                    const std::string n = "vertex["+std::to_string(i)+"]";
+#define MAT_V(f) eq(n+"." #f,x.f,y.f)
+                    MAT_V(slot); MAT_V(components); MAT_V(indexVgpr); MAT_V(offset);
+                    MAT_V(stride); MAT_V(records); MAT_V(dfmt); MAT_V(nfmt); MAT_V(dstSel); MAT_V(pc);
+#undef MAT_V
+                    buffer(n+".data",x.data,y.data);
+                    if (i < a.vs.buffers.size() && i < c->vertex.size())
+                        for (uint32_t k = 0; k < 4; ++k)
+                            eq(n+".V#["+std::to_string(k)+"]",a.vs.buffers[i].sharp[k],c->vertex[i].sharp[k]);
+                }
+                auto textures = [&](const auto& xs, const auto& ys, const char* stage) {
+                    eq(std::string(stage)+" texture count",xs.size(),ys.size());
+                    for (size_t i = 0; i < std::min(xs.size(),ys.size()); ++i) {
+                        const auto& x = xs[i]; const auto& y = ys[i];
+                        const std::string n = std::string(stage)+" texture["+std::to_string(i)+"]";
+#define MAT_T(f) eq(n+"." #f,x.f,y.f)
+                        MAT_T(pc); MAT_T(view); MAT_T(sampler); MAT_T(address); MAT_T(width); MAT_T(height);
+                        MAT_T(scale[0]); MAT_T(scale[1]);
+#undef MAT_T
+                    }
+                };
+                textures(ref.textures,direct.textures,"PS"); textures(ref.vsTextures,direct.vsTextures,"VS");
+                eq("image descriptor count",a.ps.images.size(),c->images.size());
+                for (size_t i = 0; i < std::min(a.ps.images.size(),c->images.size()); ++i) {
+                    const auto& x = a.ps.images[i]; const auto& y = c->images[i];
+                    eq("image PC",uint32_t(x.pc-a.ps.launch.entry),y.pc);
+                    for (uint32_t k = 0; k < 8; ++k) eq(label("T#",y.pc,k),x.t[k],y.t[k]);
+                    for (uint32_t k = 0; k < 4; ++k) eq(label("S#",y.pc,k),x.s[k],y.s[k]);
+                }
+            }
+        }
+        std::lock_guard checkLock(materialCheckMutex_);
+        ++materialCheckCounts_[first.empty() ? 0 : 1];
+        if (!first.empty()) {
+            if (materialCheckFirst_.empty()) materialCheckFirst_ = first;
+            if (++materialCheckDetails_ <= 20) std::fprintf(stderr,"[native] engine material check difference: id %u: %s\n",
+                d.engineCheck-1,detail.c_str());
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now-materialCheckLast_ >= std::chrono::seconds(10)) {
+            materialCheckLast_ = now;
+            std::fprintf(stderr,"[native] engine material check: %llu same, %llu differ (first difference: %s)\n",
+                (unsigned long long)materialCheckCounts_[0],(unsigned long long)materialCheckCounts_[1],
+                materialCheckFirst_.empty() ? "none" : materialCheckFirst_.c_str());
+            materialCheckFirst_.clear();
+        }
+    }
+    std::mutex materialCheckMutex_;
+    uint64_t materialCheckCounts_[2] = {}, materialCheckDetails_ = 0;
+    std::string materialCheckFirst_;
+    std::chrono::steady_clock::time_point materialCheckLast_ = std::chrono::steady_clock::now();
+
     // LPN_ENGINE_PREPASS_CHECK: a list prepass draw's capture against the native::Draw its analysis
     // builds: the vertex inputs, the constants by load pc, the textures and the index range.
     void prepassCheck(const DrawCall& d, const DrawRegs& gr, DrawAnalysis& a) {
@@ -7913,8 +8373,8 @@ void main() {
 
     // ---- draws ---------------------------------------------------------------------------------
 
-    gcn::LaunchState launch(const GpuRegs& r, gcn::Stage stage) {
-        ProfScope pl(aprof_, kProfLaunch);
+    gcn::LaunchState launch(const GpuRegs& r, gcn::Stage stage, Profiler* profile = nullptr) {
+        ProfScope pl(profile ? *profile : aprof_, kProfLaunch);
         gcn::LaunchState l;
         l.stage = stage;
         switch (stage) {
@@ -8292,7 +8752,7 @@ void main() {
 
     // The register-only part of draw(): which draws render, the pixel shader's launch as the
     // render targets' formats shape it, and the pipeline state for prefetchPipeline().
-    void prepareDraw(const GpuRegs& r, DrawJob& j) {
+    void prepareDraw(const GpuRegs& r, DrawJob& j, Profiler* profile = nullptr) {
         const uint32_t cbMode = (r.ctx[reg::kCbColorControl] >> 4) & 7;
         const uint32_t dbRender = r.ctx[reg::kDbRenderControl];
         if (cbMode > 1 || (dbRender & 0x1C)) return;
@@ -8313,12 +8773,12 @@ void main() {
             return v;
         }();
         if (!skipPs.empty() && std::find(skipPs.begin(), skipPs.end(), shaderAddress(r, reg::kPgmLoPs)) != skipPs.end()) return;
-        j.vs = launch(r, gcn::Stage::Vertex);
+        j.vs = launch(r, gcn::Stage::Vertex, profile);
         j.kind = DrawJob::kDraw;
         j.hasPs = shaderAddress(r, reg::kPgmLoPs) != 0;
         const uint32_t targetMask = r.ctx[reg::kCbTargetMask] & r.ctx[reg::kCbShaderMask];
         if (j.hasPs) {
-            j.ps = launch(r, gcn::Stage::Pixel);
+            j.ps = launch(r, gcn::Stage::Pixel, profile);
             for (uint32_t i = 0; i < 8 && cbMode == 1; ++i) {
                 const uint32_t* cb = &r.ctx[reg::kCbColorBase + i * reg::kCbColorStride];
                 const uint32_t info = cb[::gpu::ctx::kCbColorInfo];
@@ -8827,6 +9287,7 @@ void main() {
             return;
         }
 
+        if (d.engineCheck && native::engineMaterialCheckOn()) engineMaterialCheck(d,r,a);
         if (!a.ok) return;
         if (d.engineCheck && native::enginePrepassCheckOn()) prepassCheck(d, r, a);
         if (upOn_ && a.psm && a.psm->smaa && upscaleSmaa(r, a.psm->smaa, a)) return;

@@ -359,6 +359,39 @@ Result: ~85–95 fps there with it on, GPU time ~10 ms against ~12 off.
   Fwha's run: 8.4M draws made from captures, 0 disagreeing with the game's own arguments. Targets
   and fixed-function state still come from the registers.
 
+### Engine materials: Stage 5, step 2
+
+- LPN_ENGINE_MATERIAL_CHECK=1 retains ordinary feed/analysis/recording and compares a direct
+  record for r_b1dst_a(vr)2d / r_o1dst_m(vr)2ds (material role 1). No candidate is recorded.
+  CHECK wins if both switches are set. The existing feed must be enabled.
+- LPN_ENGINE_MATERIAL=1 (default off) uses that record. Other variants and preflight declines
+  follow the ordinary feed path. PM4 decides once per queued NOP and pins accepted captures.
+  Upscaling, native compare, engine checks, tracing/timing, pass-map capture and shader debugging
+  retain the ordinary route. Existing engine prepass/shadow paths are unchanged.
+- Records are completed after drawIndex, from the feed's installed fetch pointer and whole
+  staging tables. Constants use the role's exact load-PC recipes, including zero values in
+  scalar-controlled untaken blocks. Tables are already in ordinaryResourceFormat. A successful
+  draw uses no scalar replay, translated modules or translated prefetch. GLSL is unchanged.
+- Targets/fixed state, resource resolution, write/dependency tracking, retries and recorder
+  segments stay in the shared renderer. Late resource/pass declines perform a private fresh
+  analysis with pinned feed tables and the original shader/register snapshot. Analysis storage
+  follows normal deferred-upload recycling without consuming the ordinary FIFO.
+- Every 10 seconds of eligible draws, the engine material check line reports cumulative same
+  and differ counts, and the first difference since the previous report. The first 20 differing
+  draws print fields and analysed/direct values. Decoder failure, capture loss and load-map
+  warmup count as differences. Raw descriptors are checked before candidate resource resolution,
+  so a mismatch cannot upload unrelated candidate resources into the reference caches.
+- Alongside native draws, LPN_PROFILE reports engine material draws direct, build milliseconds
+  (summed across threads, including capture decoding and CHECK builds), and fallbacks by reason,
+  all per frame. Capture/other variant includes fed draws outside this pair. Policy/state decline
+  before skipping analysis; resources/pass/ring use the private late fallback.
+- Capture census across 6/7/8: 16/195/534 selected-PS draws (745 total), the largest material
+  variant across these files. Their traces have no origin annotations, so this is an all-draw
+  census; runtime eligibility remains restricted to the feed's list draws.
+- Offline verification: the direct decoder matched gcn::analyze on the archived pair for 768
+  combinations of vertex, pixel and mask flags (load values, descriptors and image inputs).
+  This does not replace a game run with CHECK.
+
 ### Engine fixed state
 
 - Codex's reading, `docs/engine/fixed-state.md`: where the engine keeps a list draw's colour and

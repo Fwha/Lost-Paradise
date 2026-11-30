@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 namespace host {
 
@@ -33,10 +34,19 @@ struct GpuRegs {
     uint64_t ctxSerial = 0;       // counts SET_CONTEXT_REG packets (a copy of ctx is current while it holds)
 };
 
+namespace native { struct EngineMaterial; }
+// Only accepted engine-material draws allocate this small fallback snapshot. The segment already
+// owns the context registers; keep just the two shader windows needed for a late analysed fallback.
+struct EngineMaterialState {
+    std::shared_ptr<const native::EngineMaterial> capture;
+    uint32_t sh[2][20] = {}; // PGM_LO/HI, RSRC1/2, USER_DATA_0..15
+};
+
 struct DrawCall {
     // kEngine: a draw the engine described (DrawListener::onEngineDraw), queued with the others;
     // `count` holds the capture's id.
-    enum Kind { kIndexed, kAuto, kIndexedIndirect, kIndirect, kDispatch, kDispatchIndirect, kEngine, kEnginePrepass } kind;
+    enum Kind { kIndexed, kAuto, kIndexedIndirect, kIndirect, kDispatch, kDispatchIndirect, kEngine, kEnginePrepass, kEngineMaterial } kind;
+    std::shared_ptr<const EngineMaterialState> engineMaterial;
     uint32_t count = 0;              // indices or vertices
     uint32_t indexOffset = 0;        // first index for DRAW_INDEX_OFFSET_2
     uint64_t indexAddr = 0;          // index buffer for kIndexed
@@ -58,6 +68,8 @@ public:
     virtual void onEnginePrepass(uint32_t /*id*/, const DrawCall& d, const GpuRegs& regs) { onDraw(d, regs); }
     // Whether the registers let the native prepass draw it (else the game's draw goes on).
     virtual bool enginePrepassAccepts(const GpuRegs& /*regs*/) { return true; }
+    virtual bool engineMaterialAccepts(const native::EngineMaterial&, const GpuRegs&) { return false; }
+    virtual void onEngineMaterial(const DrawCall&, const GpuRegs&) {}
     // A draw through the geometry shader pipeline (export, geometry and copy shaders), which is
     // not rendered yet: it gets this instead of onDraw (and no analysis).
     virtual void onGeometryShaderDraw(const DrawCall&, const GpuRegs&) {}

@@ -201,4 +201,32 @@ bool enginePrepassOn();
 // capture's id (DrawCall::engineCheck), and the renderer checks the capture against the draw's analysis.
 bool enginePrepassCheckOn();
 
+// Stage 5, one pair only. These records use the completed feed capture, including its installed
+// fetch program and staging-table contents. They never contain translated programs or load maps.
+constexpr uint32_t kEngineMaterialTag = 0x544D504C; // "LPMT"; +1 analysed, +2 direct (PM4's decision)
+enum class MaterialWhy : uint32_t {
+    direct, capture, shaders, stages, fetch, constants, policy, state, resources, pass, ring, count
+};
+constexpr size_t kMaterialWhyCount = size_t(MaterialWhy::count);
+struct EngineMaterial : EnginePrepass {
+    uint32_t id = 0;
+    std::shared_ptr<const EngineSceneDraw> scene; // pins the feed's slot and generation
+    MaterialWhy failure = MaterialWhy::capture;
+    std::map<uint32_t, std::vector<uint32_t>> vsDescriptors, psDescriptors;
+    std::vector<uint32_t> vsData, psData;
+    std::map<uint32_t, uint32_t> vsOffsets, psOffsets;
+};
+void setEngineMaterialAllowed(bool on);
+bool engineMaterialAllowed();
+bool engineMaterialOn();       // LPN_ENGINE_MATERIAL=1; CHECK always retains reference execution
+bool engineMaterialCheckOn();  // LPN_ENGINE_MATERIAL_CHECK=1
+std::shared_ptr<const EngineMaterial> engineMaterial(uint32_t id);
+void engineMaterialNote(MaterialWhy why);
+void engineMaterialBuildTime(uint64_t ns);
+struct EngineMaterialProfile {
+    uint64_t draws[kMaterialWhyCount] = {};
+    uint64_t buildNs = 0;
+};
+EngineMaterialProfile takeEngineMaterialProfile();
+
 } // namespace host::native
