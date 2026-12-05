@@ -294,6 +294,12 @@ struct Cores {
     bool on = false;
 #ifndef _WIN32
     cpu_set_t recorder, others;
+    // The recorder threads (lpn-record-w) carry the frame after the recorder: on a hybrid CPU
+    // they ran on an E-core a fifth of the time. They get the fast cores but the recorder's
+    // (`fast`); the hashers, which only need to finish within a few frames, the slow ones
+    // (`slow`, empty when every core is alike).
+    cpu_set_t fast, slow;
+    bool split = false; // fast and slow both hold CPUs
 #endif
 };
 #ifndef _WIN32
@@ -347,6 +353,19 @@ const Cores& cores() {
         c.on = true;
         std::fprintf(stderr, "[cpu] the recorder runs on CPU %d (%ld MHz), its core's other CPUs idle (LPN_NO_PIN=1: no pinning)\n",
                      best, bestFreq / 1000);
+        // Slow cores: well below the fastest's top clock (an i7-12700K's E-cores 3.9 GHz, its
+        // P-cores 4.9 and 5.1).
+        CPU_ZERO(&c.fast);
+        CPU_ZERO(&c.slow);
+        for (int i = 0; i < CPU_SETSIZE; ++i) {
+            if (!CPU_ISSET(i, &c.others)) continue;
+            const long f = std::atol(readLine(sys + std::to_string(i) + "/cpufreq/cpuinfo_max_freq").c_str());
+            CPU_SET(i, f > 0 && f < bestFreq * 85 / 100 ? &c.slow : &c.fast);
+        }
+        c.split = CPU_COUNT(&c.fast) >= 2 && CPU_COUNT(&c.slow) >= 1;
+        if (c.split)
+            std::fprintf(stderr, "[cpu] recorder threads on the %d other fast CPUs, texture hashing on the %d slow ones\n",
+                         CPU_COUNT(&c.fast), CPU_COUNT(&c.slow));
         return c;
 #endif
     }();
@@ -365,8 +384,17 @@ void avoidRecorderCore() {
 void nameThread(const char* name) {
     pthread_setname_np(pthread_self(), name);
 #ifndef _WIN32
+    // The hashers yield to the recorder threads on a shared CPU: they check textures over
+    // several frames, while the recorder threads hold up the frame on screen. (Not lpn-texhash:
+    // the recorder waits for its hashes. Not the analysis workers either: at nice 4 the recorder
+    // waited ~1.6 ms a frame for them.)
+    const bool hasher = !std::strcmp(name, "lpn-texcheck") || !std::strcmp(name, "lpn-sweep");
+    if (hasher && !getenv("LPN_NO_PIN")) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 10);
     if (!cores().on) return;
-    if (!std::strcmp(name, "lpn-record")) sched_setaffinity(0, sizeof(cpu_set_t), &cores().recorder);
+    const Cores& c = cores();
+    if (!std::strcmp(name, "lpn-record")) sched_setaffinity(0, sizeof(cpu_set_t), &c.recorder);
+    else if (c.split && !std::strcmp(name, "lpn-record-w")) sched_setaffinity(0, sizeof(cpu_set_t), &c.fast);
+    else if (c.split && hasher) sched_setaffinity(0, sizeof(cpu_set_t), &c.slow);
     else avoidRecorderCore(); // also for threads the recorder starts (they inherit its CPU)
 #endif
 }

@@ -340,7 +340,19 @@ struct Overlays {
 class PageCache {
 public:
     explicit PageCache(Overlays& o) : overlays_(o) {}
+    uint64_t reads = 0, readBytes = 0, pagesCopied = 0, fastReads = 0; // LPN_PROFILE: the analysis parts line
     bool read(uint64_t addr, void* dst, size_t size) {
+        ++reads, readBytes += size;
+        // Most reads (~550,000 a frame in crowds, a few dozen bytes each) fall in a page read
+        // before and clear of every overlay: a copy from the slot, without the overlay scan.
+        if (const uint64_t page = addr & ~uint64_t(kPage - 1); addr + size <= page + kPage && addr < (1ull << 40)) {
+            const Slot& s = slot(page);
+            if (s.page == page && s.data && !s.overlaid && s.version == overlays_.version.load(std::memory_order_acquire)) {
+                std::memcpy(dst, s.data + (addr - page), size);
+                ++fastReads;
+                return true;
+            }
+        }
         if (native::feedAddress(addr)) return native::feedRead(addr, dst, size); // LPN_ENGINE_FEED's tables
         if (!readPages(addr, dst, size)) return false;
         // Overlays are few but live across many draws: their ranges are checked without the
@@ -360,8 +372,23 @@ public:
                 }
                 break;
             }
+        // The page's slot learns whether an overlay touches it, at the ranges' version: the next
+        // reads in it take the fast path above while that holds.
+        if (const uint64_t page = addr & ~uint64_t(kPage - 1); addr + size <= page + kPage && addr < (1ull << 40)) {
+            Slot& s = slot(page);
+            if (s.page == page && s.version != seenVersion_) {
+                s.overlaid = false;
+                for (const auto& [lo, hi] : ranges_)
+                    if (page < hi && lo < page + kPage) {
+                        s.overlaid = true;
+                        break;
+                    }
+                s.version = seenVersion_;
+            }
+        }
         return true;
     }
+    size_t overlayRanges() const { return ranges_.size(); }
     void clear() { // after every submission: the page buffers are kept for the next one
         for (auto& [page, data] : pages_)
             if (data) spare_.push_back(std::move(data));
@@ -404,6 +431,8 @@ private:
     struct Slot {
         uint64_t page = ~0ull;
         const uint8_t* data = nullptr;
+        uint64_t version = ~0ull; // the overlays' version `overlaid` was worked out at (see read)
+        bool overlaid = false;    // an overlay's range touches the page
     };
     static constexpr size_t kSlots = 256;
     Slot& slot(uint64_t page) { return slots_[(page / kPage) & (kSlots - 1)]; }
@@ -421,8 +450,10 @@ private:
             }
             if (!readGuest(page, data->data(), kPage)) spare_.push_back(std::move(data));
             it = pages_.emplace(page, std::move(data)).first;
+            ++pagesCopied;
         }
         s.page = page;
+        s.version = ~0ull; // another page: its overlay flag is worked out again
         return s.data = it->second ? it->second->data() : nullptr;
     }
     std::unordered_map<uint64_t, std::unique_ptr<std::array<uint8_t, kPage>>> pages_; // null: unreadable
@@ -949,6 +980,7 @@ public:
             c->pages.clear();
             if (c->programCount > 20000) {
                 c->programs.clear();
+                for (auto& m : c->keyMemo) m.v = nullptr;
                 c->programCount = 0;
                 for (LastLaunch& l : c->last) l = LastLaunch{};
             }
@@ -998,27 +1030,32 @@ public:
     // ahead (resolveAhead) need no lookups here.
     void prefetchAhead() {
         const size_t n = taken_.size();
-        if (takenNext_ + 6 < n) { // the resource list headers
-            const DrawAnalysis& x = *taken_[takenNext_ + 6];
-            for (const gcn::Program* p : {&x.vs, &x.ps}) {
+        prefetchDraws([&](size_t k) -> const DrawAnalysis* { return takenNext_ + k < n ? taken_[takenNext_ + k].get() : nullptr; });
+    }
+    // The three steps for the draws `at(k)` k places ahead (null past the end): prefetchAhead's on
+    // the recorder, recordSegment's on a recorder thread, whose draws all come from the analysis
+    // workers' cores (most of nativeBuild was waiting on those lines).
+    template <typename At> void prefetchDraws(At at) {
+        if (const DrawAnalysis* x = at(6)) { // the resource list headers
+            for (const gcn::Program* p : {&x->vs, &x->ps}) {
                 __builtin_prefetch(&p->buffers);
                 __builtin_prefetch(&p->images);
+                __builtin_prefetch(&p->data);
             }
-            __builtin_prefetch(&x.vsRes);
-            __builtin_prefetch(&x.psRes);
+            __builtin_prefetch(&x->vsRes);
+            __builtin_prefetch(&x->psRes);
         }
-        if (takenNext_ + 3 < n) { // the resource lists themselves, and their bindings resolved ahead
-            const DrawAnalysis& x = *taken_[takenNext_ + 3];
-            for (const gcn::Program* p : {&x.vs, &x.ps}) {
+        if (const DrawAnalysis* x = at(3)) { // the resource lists themselves, their bindings resolved ahead, the draw data's start
+            for (const gcn::Program* p : {&x->vs, &x->ps}) {
                 prefetchRange(p->buffers.data(), p->buffers.size() * sizeof(gcn::BufferResource));
                 prefetchRange(p->images.data(), p->images.size() * sizeof(gcn::ImageResource));
+                prefetchRange(p->data.data(), std::min<size_t>(p->data.size() * 4, 256));
             }
-            prefetchRange(x.vsRes.data(), x.vsRes.size() * sizeof(BufRes));
-            prefetchRange(x.psRes.data(), x.psRes.size() * sizeof(BufRes));
+            prefetchRange(x->vsRes.data(), x->vsRes.size() * sizeof(BufRes));
+            prefetchRange(x->psRes.data(), x->psRes.size() * sizeof(BufRes));
         }
-        if (takenNext_ + 1 < n) { // the image memo entries for its images
-            const DrawAnalysis& x = *taken_[takenNext_ + 1];
-            for (const gcn::Program* p : {&x.vs, &x.ps})
+        if (const DrawAnalysis* x = at(1)) { // the image memo entries for its images
+            for (const gcn::Program* p : {&x->vs, &x->ps})
                 for (const gcn::ImageResource& t : p->images) prefetchRange(&imageMemos_[imageMemoSet(t)], 2 * sizeof(ImageMemo));
         }
     }
@@ -1556,6 +1593,22 @@ public:
                                          "exclusive hold %.3f ms; work %.1f calls %.3f ms (inclusive) per frame\n",
                                  profile::seconds(), kCacheNames[i], p.cacheMiss[i] / n, p.nativeMiss[i] / n,
                                  p.exclusiveCauseNs[i] / 1e6 / n, p.cacheWork[i] / n, p.cacheWorkNs[i] / 1e6 / n);
+        }
+        {
+            uint64_t parts[4] = {}, replays = 0, reads = 0, bytes = 0, pages = 0, fast = 0, ranges = 0;
+            for (auto& c : actx_) {
+                for (int i = 0; i < 4; ++i) parts[i] += std::exchange(c->partNs[i], 0);
+                replays += std::exchange(c->replays, 0);
+                reads += std::exchange(c->pages.reads, 0);
+                bytes += std::exchange(c->pages.readBytes, 0);
+                pages += std::exchange(c->pages.pagesCopied, 0);
+                fast += std::exchange(c->pages.fastReads, 0);
+                ranges = std::max<uint64_t>(ranges, c->pages.overlayRanges());
+            }
+            std::fprintf(stderr, "[prof] t=%.1f analysis parts: %.0f replays, lookup %.2f ms, code check %.2f ms, replay %.2f ms, adopt %.2f ms; "
+                                 "%.0f reads (%.1f KB, %.0f from a clear page), %.0f pages copied per frame; %llu overlays\n",
+                         profile::seconds(), replays / n, parts[0] / 1e6 / n, parts[1] / 1e6 / n, parts[2] / 1e6 / n, parts[3] / 1e6 / n,
+                         reads / n, bytes / 1024.0 / n, fast / n, pages / n, (unsigned long long)ranges);
         }
         if (R().prof_.native[0] || R().prof_.native[1])
             std::fprintf(stderr, "[prof] t=%.1f native draws %.0f (%.0f declined, %.0f started over): building %.2f ms, recording %.2f ms, in all %.2f ms (summed) per frame\n",
@@ -4679,14 +4732,45 @@ private:
         if (R().lockShared_) {
             auto it = textures_.find(key);
             // A memo collision (or a second sampler for this texture) is not a freshness
-            // miss. Only reuse a check already completed this frame; first-touch hashing,
-            // async-result consumption and uploads still require exclusive ownership.
-            // m_ keeps the entry alive; lastUse is the only shared write, via atomic_ref.
-            if (it == textures_.end() || !it->second.img.image || it->second.checkedFrame != frame_)
-                return sharedMiss(kCacheImage), nullptr;
-            touch(it->second.lastUse);
-            R().lastTexture_ = &it->second;
-            return &it->second;
+            // miss. A check already completed this frame is reused; the cheap per-frame check
+            // of a long unchanged texture (below: a use count and maybe a fingerprint) is done
+            // here too, by whichever recorder thread claims it first (checkedFrame set to
+            // kChecking, as cpuWritten does). Its first use each frame otherwise restarted the
+            // draw exclusively, ~85 a frame in crowds, each one draining every shared holder.
+            // First-touch hashing, async results, full hashes and uploads still go exclusive.
+            // m_ keeps the entry alive; checkedFrame and lastUse are written via atomic_ref,
+            // uses only by the claimant.
+            if (it == textures_.end() || !it->second.img.image) return sharedMiss(kCacheImage), nullptr;
+            GuestTexture& tex = it->second;
+            std::atomic_ref<uint64_t> checked(tex.checkedFrame);
+            constexpr uint64_t kChecking = ~0ull - 1;
+            for (;;) {
+                uint64_t seen = checked.load(std::memory_order_acquire);
+                if (seen == frame_) break;
+                if (seen == kChecking) {
+                    checked.wait(kChecking, std::memory_order_acquire);
+                    continue;
+                }
+                // The exclusive path's cheap case only: no hash result or sweep change waiting,
+                // not idle, unchanged for 60 frames, and not this use's turn for a full hash.
+                const bool idle = !tex.settled && frame_ - seen > 2;
+                const uint32_t next = tex.uses + 1;
+                if (fullTexChecks_ || tex.sweptChanged || (tex.check && tex.check->state.load(std::memory_order_acquire) == 2) ||
+                    idle || frame_ - tex.changedFrame < 60 || (next + tex.phase) % 8 == 0)
+                    return sharedMiss(kCacheImage), nullptr;
+                if (!checked.compare_exchange_weak(seen, kChecking, std::memory_order_acq_rel)) continue;
+                tex.uses = next;
+                bool ok = true;
+                if (!(frame_ - tex.changedFrame >= 600 && (next + tex.phase) % 2 != 0))
+                    ok = sampleHash(t.base(), size_t(ew) * eh * bpe * slices) == tex.sample;
+                checked.store(ok ? frame_ : seen, std::memory_order_release);
+                checked.notify_all();
+                if (!ok) return sharedMiss(kCacheImage), nullptr; // changed: the exclusive path uploads it
+                break;
+            }
+            touch(tex.lastUse);
+            R().lastTexture_ = &tex;
+            return &tex;
         }
         GuestTexture& tex = textures_[key];
         tex.lastUse = frame_;
@@ -5731,8 +5815,12 @@ void main() {
             out.range = std::min<VkDeviceSize>(size + out.byteOffset, vk_.props.limits.maxStorageBufferRange);
             return true;
         };
+        // Bindings an analysis worker resolved (resolveAhead), if none has gone stale since:
+        // no VRAM copy or import lookups here.
+        const std::vector<BufRes>* pre = aheadFor(a, a.vs);
         int32_t slot = 0;
-        for (const gcn::BufferResource& b : a.vs.buffers) {
+        for (size_t bi = 0; bi < a.vs.buffers.size(); ++bi) {
+            const gcn::BufferResource& b = a.vs.buffers[bi];
             native::VertexBuffer vb;
             if (a.vs.fetchSite && b.pc == a.vs.fetchSite) { // a fetch slot: its control word (gcn analysis fetch())
                 vb.slot = slot++;
@@ -5745,7 +5833,16 @@ void main() {
                 }
             }
             if (!b.known || b.store) return false;
-            if (!buffer(b.base(), bindSize(b), vb.data)) return false;
+            if (pre && (*pre)[bi].info.buffer) {
+                const BufRes& res = (*pre)[bi];
+                vb.data.buffer = res.info.buffer;
+                vb.data.offset = res.info.offset;
+                vb.data.byteOffset = res.words[0];
+                vb.data.range = res.info.range;
+                ++R().prof_.resolvedAhead;
+            } else if (!buffer(b.base(), bindSize(b), vb.data)) {
+                return false;
+            }
             vb.stride = b.stride(), vb.records = b.numRecords(), vb.dfmt = b.dfmt, vb.nfmt = b.nfmt;
             vb.dstSel = b.sharp[3] & 0xFFF;
             vb.pc = uint32_t(b.pc - a.vs.launch.entry);
@@ -8174,6 +8271,17 @@ void main() {
         LastLaunch last[3]; // per stage
         bool memoHit = false; // the last analyzed() call repeated the launch before it
         uint64_t draws = 0;
+        // LPN_PROFILE: analyzedUncached's parts (ns): the variants lookup, the code check, the
+        // replays, adopting a replay; and the replays run.
+        uint64_t partNs[4] = {}, replays = 0;
+        // Launches recently looked up in `programs`, direct-mapped by shader: building and hashing
+        // the key string was ~0.2 us a replay. Entries point into `programs` (stable until cleared).
+        struct KeyMemo {
+            gcn::LaunchState l;
+            uint32_t bindingBase = 0;
+            ProgramVariants* v = nullptr;
+        };
+        std::array<KeyMemo, 64> keyMemo{};
         struct {
             uint64_t draw = 0;
             ShaderModule *vsm = nullptr, *psm = nullptr;
@@ -8369,6 +8477,17 @@ void main() {
         last.submit = submit_;
         return last.program;
     }
+    // The fields launchKey puts in the key, compared.
+    static bool sameKey(const gcn::LaunchState& a, const gcn::LaunchState& b) {
+        if (a.stage != b.stage || a.entry != b.entry || a.rsrc1 != b.rsrc1 || a.rsrc2 != b.rsrc2 || a.glClipZ != b.glClipZ) return false;
+        if (a.stage == gcn::Stage::Pixel &&
+            (a.psInputEna != b.psInputEna || std::memcmp(a.psInputCntl, b.psInputCntl, sizeof a.psInputCntl) || a.numInterp != b.numInterp ||
+             a.colorFormat != b.colorFormat || a.colorUint != b.colorUint || a.colorSint != b.colorSint ||
+             std::memcmp(a.colorSwap, b.colorSwap, sizeof a.colorSwap) || std::memcmp(a.colorComps, b.colorComps, sizeof a.colorComps) ||
+             a.depthExport != b.depthExport))
+            return false;
+        return a.stage != gcn::Stage::Compute || !std::memcmp(a.localSize, b.localSize, sizeof a.localSize);
+    }
     static bool sameLaunch(const gcn::LaunchState& a, const gcn::LaunchState& b) {
         return a.stage == b.stage && a.entry == b.entry && !std::memcmp(a.userData, b.userData, sizeof(a.userData)) &&
                a.rsrc1 == b.rsrc1 && a.rsrc2 == b.rsrc2 && a.glClipZ == b.glClipZ && a.psInputEna == b.psInputEna &&
@@ -8379,19 +8498,42 @@ void main() {
                !std::memcmp(a.localSize, b.localSize, sizeof(a.localSize));
     }
     CachedProgram* analyzedUncached(AnalysisCtx& c, const gcn::LaunchState& l, uint32_t bindingBase) {
-        auto& walks = c.programs[launchKey(l, bindingBase)].walks;
+        const bool timed = c.prof.on;
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point t0;
+        auto lap = [&](int part) {
+            if (!timed) return;
+            const Clock::time_point t = Clock::now();
+            c.partNs[part] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t - t0).count());
+            t0 = t;
+        };
+        if (timed) t0 = Clock::now();
+        auto& memo = c.keyMemo[((l.entry >> 8) ^ (l.entry >> 16) ^ uint64_t(l.stage) * 7 ^ bindingBase) & (c.keyMemo.size() - 1)];
+        if (!memo.v || memo.bindingBase != bindingBase || !sameKey(memo.l, l)) {
+            memo.v = &c.programs[launchKey(l, bindingBase)];
+            memo.l = l;
+            memo.bindingBase = bindingBase;
+        }
+        auto& walks = memo.v->walks;
+        lap(0);
         gcn::Program& r = c.replayScratch;
         for (size_t i = 0; i < walks.size(); ++i) {
-            if (!codeUnchanged(c, *walks[i].shapes.front())) {
+            const bool same = codeUnchanged(c, *walks[i].shapes.front());
+            lap(1);
+            if (!same) {
                 c.programCount -= walks[i].shapes.size();
                 walks.erase(walks.begin() + ptrdiff_t(i--));
                 continue;
             }
-            if (!gcn::replay(walks[i].shapes.front()->prog, l, c.read, r)) continue;
+            ++c.replays;
+            const bool replayed = gcn::replay(walks[i].shapes.front()->prog, l, c.read, r);
+            lap(2);
+            if (!replayed) continue;
             if (i) std::rotate(walks.begin(), walks.begin() + ptrdiff_t(i), walks.begin() + ptrdiff_t(i) + 1);
             auto& shapes = walks.front().shapes;
             for (size_t j = 0; j < shapes.size(); ++j)
                 if (gcn::adopt(shapes[j]->prog, r)) {
+                    lap(3);
                     ++c.prof.analysisHits;
                     if (j) std::rotate(shapes.begin(), shapes.begin() + ptrdiff_t(j), shapes.begin() + ptrdiff_t(j) + 1);
                     return shapes.front().get();
@@ -10565,7 +10707,11 @@ private:
         beginSecondary(sl);
         {
             ProfScope ps(rc.prof_, kProfRenderer);
-            for (SegItem& it : g.items) {
+            const size_t n = g.items.size();
+            for (size_t i = 0; i < n; ++i) {
+                SegItem& it = g.items[i];
+                if (prefetch_)
+                    prefetchDraws([&](size_t k) -> const DrawAnalysis* { return i + k < n ? g.items[i + k].a.get() : nullptr; });
                 Recycle recycle{*this, it.a};
                 recordDraw(it.d, it.r, it.a);
             }
