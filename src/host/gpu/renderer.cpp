@@ -6900,6 +6900,70 @@ void main() {
     std::unordered_map<std::string, VkShaderModule> nativeModules_;
 
 
+    // The SMAA blend reads the scene's colour from another target than it writes (this game: by
+    // turns into two): skipped, its target would keep a frame from before, which the game's later
+    // passes (and an upscaler) would read. That colour is copied over in its place. False when
+    // it cannot be (the blend then runs as the game has it).
+    bool smaaCopyScene(const DrawAnalysis& a, const UpscaleInputs& in, Surface* out) {
+        uint64_t colour = 0;
+        for (const auto& t : a.ps.images)
+            if (!t.storage && t.base() != smaaWeights_ && t.base() != in.colorAddr && t.width() >= in.w && t.height() >= in.h)
+                colour = t.base();
+        if (colour) {
+            auto it = colors_.find(colour);
+            Surface* src = it != colors_.end() ? &it->second : nullptr;
+            if (!src || src->img.width < in.w || src->img.height < in.h || src->img.format != out->img.format) {
+                warnOnce("[upscale] the SMAA blend's colour is not a render target of the scene's size and format");
+                return false; // the blend runs as the game has it
+            }
+            if (!smaaCopyLogged_) {
+                smaaCopyLogged_ = true;
+                std::fprintf(stderr, "[upscale] the SMAA blend reads the scene from 0x%" PRIx64 " into 0x%" PRIx64 ": copied in its place\n",
+                             colour, in.colorAddr);
+            }
+            if (!ringFits(1 << 12)) flush();
+            begin();
+            fullBarrier();
+            const VkImageCopy copy{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                                   {in.w, in.h, 1}};
+            rec([c = R().cmd_, from = src->img.image, to = out->img.image, copy] {
+                vkCmdCopyImage(c, from, VK_IMAGE_LAYOUT_GENERAL, to, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+            });
+            barrier();
+            gpuWrote(*out);
+        }
+        return true;
+    }
+
+    // SMAA skipped without an upscaler (smaaOff_: the scene drawn at 150% or more, which the
+    // game's own scaling down already smooths): the edges and weights are not drawn, and the
+    // blend becomes a copy of the scene into its target. False to draw it as the game has it.
+    bool skipSmaa(const DrawRegs& r, uint8_t role, const DrawAnalysis& a) {
+        const uint32_t* cb = &r.ctx[reg::kCbColorBase];
+        if (role == 2) smaaWeights_ = uint64_t(cb[0]) << 8;
+        if (role != 3) return true;
+        const uint32_t info = cb[::gpu::ctx::kCbColorInfo];
+        const uint32_t fmt = (info >> 2) & 0x1F, num = (info >> 8) & 7;
+        UpscaleInputs in;
+        in.format = colorFormat(fmt, num);
+        if (in.format == VK_FORMAT_UNDEFINED) return false;
+        in.bytes = bytesPerElement(fmt);
+        in.pitch = ((cb[::gpu::ctx::kCbColorPitch] & 0x7FF) + 1) * 8;
+        in.rows = ((cb[::gpu::ctx::kCbColorSlice] & 0x3FFFFF) + 1) * 64 / in.pitch;
+        in.colorAddr = uint64_t(cb[0]) << 8;
+        Surface* out = colorSurface(in.colorAddr, in.pitch, in.rows, in.format, in.bytes);
+        if (!out) return false;
+        const float* v = reinterpret_cast<const float*>(&r.ctx[reg::kVportXScale]);
+        in.w = std::min(uint32_t(std::lround(std::fabs(v[0]) * 2)), out->img.width);
+        in.h = std::min(uint32_t(std::lround(std::fabs(v[2]) * 2)), out->img.height);
+        if (!in.w || !in.h) return false;
+        if (!smaaSkipLogged_) {
+            smaaSkipLogged_ = true;
+            std::fprintf(stderr, "[graphics] the game's SMAA skipped: the scene is drawn at 150%% or more\n");
+        }
+        return smaaCopyScene(a, in, out);
+    }
+
     bool upscaleSmaa(const DrawRegs& r, uint8_t role, const DrawAnalysis& a) {
         if (upKind_ == Upscaler::Off || !upscale::usable(upKind_)) return false;
         smaaSeen_ = true; // later draws are post-processing: not jittered
@@ -6932,36 +6996,7 @@ void main() {
         in.w = std::min(uint32_t(std::lround(std::fabs(v[0]) * 2)), std::min(out->img.width, depth->img.width));
         in.h = std::min(uint32_t(std::lround(std::fabs(v[2]) * 2)), std::min(out->img.height, depth->img.height));
         if (!in.w || !in.h) return false;
-        // The blend reads the scene's colour from another target than it writes (this game: by
-        // turns into two): skipped, its target would keep a frame from before, which the game's
-        // later passes and the upscaler would read. That colour is copied over in its place.
-        uint64_t colour = 0;
-        for (const auto& t : a.ps.images)
-            if (!t.storage && t.base() != smaaWeights_ && t.base() != in.colorAddr && t.width() >= in.w && t.height() >= in.h)
-                colour = t.base();
-        if (colour) {
-            auto it = colors_.find(colour);
-            Surface* src = it != colors_.end() ? &it->second : nullptr;
-            if (!src || src->img.width < in.w || src->img.height < in.h || src->img.format != out->img.format) {
-                warnOnce("[upscale] the SMAA blend's colour is not a render target of the scene's size and format");
-                return false; // the blend runs as the game has it
-            }
-            if (!smaaCopyLogged_) {
-                smaaCopyLogged_ = true;
-                std::fprintf(stderr, "[upscale] the SMAA blend reads the scene from 0x%" PRIx64 " into 0x%" PRIx64 ": copied in its place\n",
-                             colour, in.colorAddr);
-            }
-            if (!ringFits(1 << 12)) flush();
-            begin();
-            fullBarrier();
-            const VkImageCopy copy{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
-                                   {in.w, in.h, 1}};
-            rec([c = R().cmd_, from = src->img.image, to = out->img.image, copy] {
-                vkCmdCopyImage(c, from, VK_IMAGE_LAYOUT_GENERAL, to, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
-            });
-            barrier();
-            gpuWrote(*out);
-        }
+        if (!smaaCopyScene(a, in, out)) return false;
         if (!upScaled_) return runUpscaler(in, true); // Native: anti-aliased in place, as the blend would
         // Upscaling: the scene stays as it is (the game may still draw into it, Ken's aura) until a
         // draw first reads it (upscaleTouch), which then reads the upscaled picture instead.
@@ -7364,6 +7399,7 @@ void main() {
         if (kind != upKind_) upRanLast_ = false; // the other one has no history
         upKind_ = kind;
         upOn_ = kind != Upscaler::Off;
+        smaaOff_ = !upOn_ && s.renderScale >= 150 && !getenv("LPN_KEEP_SMAA");
         // Jitter only while the upscaler ran last frame: a frame without SMAA (menus) stops it.
         jitterOn_ = upOn_ && upRanLast_ && sceneDepth_ && !getenv("LPN_DLSS_NO_JITTER") && !getenv("LPN_UPSCALE_NO_JITTER");
         if (jitterOn_) upscale::jitter(++jitterIndex_, upScaled_ ? upSceneW_ : 1, upScaled_ ? upOutW_ : 1, &jitterX_, &jitterY_);
@@ -7392,7 +7428,8 @@ void main() {
     std::set<std::string> upDiagShapes_;
     bool upFollowLogged_ = false;
     uint64_t smaaWeights_ = 0; // the SMAA blend weights' target (upscaleSmaa)
-    bool smaaCopyLogged_ = false;
+    bool smaaCopyLogged_ = false, smaaSkipLogged_ = false;
+    bool smaaOff_ = false; // skipSmaa
     std::vector<uint64_t> upFollowed_; // where the scene was this frame (upscaleTouch)
     bool upEffect_ = false;
     int upEffectLogged_ = 0;
@@ -9004,6 +9041,7 @@ void main() {
         if (!a.ok) return;
         if (d.engineCheck && native::enginePrepassCheckOn()) prepassCheck(d, r, a);
         if (upOn_ && a.psm && a.psm->smaa && upscaleSmaa(r, a.psm->smaa, a)) return;
+        if (smaaOff_ && !upOn_ && a.psm && a.psm->smaa && skipSmaa(r, a.psm->smaa, a)) return;
         if (nativeOn_ && !R().worker_) {
             runCompare(); // the last compared draw's: its translated draw is recorded by now
             if (a.psm && a.psm->nativePass) {
@@ -10551,7 +10589,7 @@ private:
     bool segmentable(const DrawCall& d, const DrawAnalysis& a) const {
         if (d.kind != DrawCall::kAuto && d.kind != DrawCall::kIndexed) return false;
         if (computeOnly_ || frame_ == traceFrame_ || frame_ == timingFrame_) return false;
-        return !(upOn_ && a.psm && a.psm->smaa); // SMAA under an upscaler changes what later draws do
+        return !((upOn_ || smaaOff_) && a.psm && a.psm->smaa); // a skipped SMAA changes what later draws do
     }
     void addToSegment(const DrawCall& d, const GpuRegs& r, std::unique_ptr<DrawAnalysis>& held) {
         ProfScope ps(R().prof_, kProfRenderer);
