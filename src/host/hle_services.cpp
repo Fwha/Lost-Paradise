@@ -115,7 +115,51 @@ int32_t sceAppContentAppParamGetInt(int32_t id, int32_t* value) {
     else return int32_t(0x80D90002); // PARAMETER
     return 0;
 }
-int32_t sceAppContentGetAddcontInfo(void*, void*, void*) { return int32_t(0x80D90005); } // no DLC
+// Installed DLC: the folders in game/<title ID>-DLC beside the game (pkg/install.cpp puts each
+// there under its entitlement label, the 16 characters after the title ID in its CONTENT_ID).
+// This game only asks whether a label is installed (its DLC are unlock keys for content in
+// the base game), so a folder there counts as installed.
+struct AddcontInfo {
+    char entitlementLabel[17];
+    uint32_t status; // 4: installed
+};
+static_assert(sizeof(AddcontInfo) == 24, "SceAppContentAddcontInfo");
+
+const std::vector<std::string>& installedDlc() {
+    static const std::vector<std::string> labels = [] {
+        std::vector<std::string> v;
+        std::error_code ec;
+        const fs::path dlcDir = fs::path(process().gameDir).parent_path() / (process().titleId + "-DLC");
+        for (const auto& e : fs::directory_iterator(dlcDir, ec)) {
+            if (!e.is_directory(ec)) continue;
+            std::string name = e.path().filename().string();
+            if (name.empty() || name[0] == '.' || (name.size() > 5 && name.compare(name.size() - 5, 5, ".part") == 0))
+                continue;
+            // A folder copied in by hand: its param.sfo's CONTENT_ID gives the label.
+            const std::string contentId = sfoString((e.path() / "sce_sys" / "param.sfo").string(), "CONTENT_ID");
+            if (contentId.size() >= 36) name = contentId.substr(20, 16);
+            v.push_back(name.substr(0, 16));
+            std::fprintf(stderr, "[appcontent] DLC installed: %s\n", v.back().c_str());
+        }
+        if (v.empty()) std::fprintf(stderr, "[appcontent] no DLC in %s\n", dlcDir.string().c_str());
+        return v;
+    }();
+    return labels;
+}
+
+int32_t sceAppContentGetAddcontInfo(uint32_t, const char* label, AddcontInfo* info) {
+    if (!label || !info) return int32_t(0x80D90002); // PARAMETER
+    const std::string want(label, strnlen(label, 16));
+    for (const std::string& have : installedDlc()) {
+        if (have != want) continue;
+        std::memset(info, 0, sizeof(*info));
+        std::memcpy(info->entitlementLabel, have.data(), have.size());
+        info->status = 4;
+        return 0;
+    }
+    std::fprintf(stderr, "[appcontent] game asked for DLC %s: not installed\n", want.c_str());
+    return int32_t(0x80D90007); // DRM_NO_ENTITLEMENT
+}
 int32_t sceAppContentTemporaryDataMount2(int32_t, char* mountPoint) {
     std::snprintf(mountPoint, 16, "/temp0");
     return 0;

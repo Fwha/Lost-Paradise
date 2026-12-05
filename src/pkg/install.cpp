@@ -188,7 +188,7 @@ bool applyFolder(const std::string& folder, const std::string& gamesDir, bool mo
                 overlay(src, part, move, pr);
             });
             message = "Added DLC " + (title.empty() ? label : title) + " for " + titleId + " (game/" + titleId +
-                      "-DLC). The game does not load DLC yet";
+                      "-DLC)";
         }
         return true;
     } catch (const Failed& f) {
