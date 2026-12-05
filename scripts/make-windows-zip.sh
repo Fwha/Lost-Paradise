@@ -31,6 +31,17 @@ for exe in "$DIR/Lost Paradise.exe" "$DIR/lpn-host.exe"; do
 done | sort -u | while read -r dll; do
     cp "$dll" "$DIR/"
 done
+# MSYS2's SDL2 package is now sdl2-compat: an SDL2.dll that loads SDL3.dll at run time with
+# LoadLibrary, which ldd cannot see. Without SDL3.dll beside it, SDL2.dll's DllMain fails and
+# Windows stops the launcher with 0xC0000142 (issue #184). Copy SDL3.dll and what it links.
+if [ -f "$DIR/SDL2.dll" ] && grep -aqi 'SDL3\.dll' "$DIR/SDL2.dll"; then
+    SDL3="${MINGW_PREFIX:-/ucrt64}/bin/SDL3.dll"
+    [ -f "$SDL3" ] || { echo "SDL2.dll is sdl2-compat but $SDL3 is missing" >&2; exit 1; }
+    cp "$SDL3" "$DIR/"
+    ldd "$SDL3" | awk '{print $3}' | grep -i "^${MINGW_PREFIX:-/ucrt64}/" | while read -r dll; do
+        cp -n "$dll" "$DIR/"
+    done || true
+fi
 ls "$DIR"
 OUT="$BUILD/Lost_Paradise-windows.zip"
 rm -f "$OUT"
