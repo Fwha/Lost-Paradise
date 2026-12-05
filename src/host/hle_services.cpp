@@ -3,6 +3,7 @@
 // clocks, audio pacing and zlib. Each answers the way an offline console would.
 #include "common/compat.h"
 #include "host/hle.h"
+#include "host/display_settings.h"
 #include "common/game_dir.h"
 #include "host/kernel.h"
 #include "host/profile.h"
@@ -18,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -512,6 +514,7 @@ bool gAudioEnabled = true;
 
 struct AudioPort {
     uint32_t grain = 256, freq = 48000, channels = 2, sampleBytes = 2;
+    uint32_t devChannels = 2; // what the SDL device plays (float): stereo, or 8 for Surround 7.1
     std::chrono::steady_clock::time_point next{};
     uint64_t outputs = 0, underruns = 0;
     bool primed = false;
@@ -524,29 +527,75 @@ std::map<int32_t, AudioPort> gPorts;
 int32_t gNextPort = 1;
 
 #ifdef LPN_HAVE_SDL2
-// The port's own format; SDL converts it (8 channels down to stereo too) for the device.
-SDL_AudioDeviceID openAudioDevice(const AudioPort& p) {
+// The device plays float samples, already mixed down and scaled by mix(): stereo, or the port's
+// own channels with Speakers at Surround 7.1. SDL's own 7.1-to-stereo conversion scales every
+// channel down so that all eight at full level cannot clip, which leaves a game that mixes mostly
+// to the front speakers far too quiet (issue #128); mix() folds it down at full level instead.
+uint32_t deviceChannels(const AudioPort& p) {
+    if (p.channels == 8 && displaySettings().speakers == Speakers::Surround) return 8;
+    return 2;
+}
+SDL_AudioDeviceID openAudioDevice(AudioPort& p) {
     static const bool ok = [] {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) return true;
         std::fprintf(stderr, "[audio] SDL audio init failed: %s\n", SDL_GetError());
         return false;
     }();
     if (!ok) return 0;
+    p.devChannels = deviceChannels(p);
     SDL_AudioSpec want{}, have{};
     want.freq = int(p.freq);
-    want.format = p.sampleBytes == 4 ? AUDIO_F32SYS : AUDIO_S16SYS;
-    want.channels = uint8_t(p.channels);
+    want.format = AUDIO_F32SYS;
+    want.channels = uint8_t(p.devChannels);
     want.samples = 512;
     const SDL_AudioDeviceID dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
     if (!dev) {
         std::fprintf(stderr, "[audio] cannot open device: %s\n", SDL_GetError());
         return 0;
     }
-    std::fprintf(stderr, "[audio] port %u ch %s %u Hz on %s (device: %u ch, format 0x%x, %d Hz, %u frames)\n", p.channels,
-                 p.sampleBytes == 4 ? "float" : "s16", p.freq, SDL_GetCurrentAudioDriver(), unsigned(have.channels),
-                 unsigned(have.format), have.freq, unsigned(have.samples));
+    std::fprintf(stderr, "[audio] port %u ch %s %u Hz -> %u ch on %s (device: %u ch, format 0x%x, %d Hz, %u frames)\n",
+                 p.channels, p.sampleBytes == 4 ? "float" : "s16", p.freq, p.devChannels, SDL_GetCurrentAudioDriver(),
+                 unsigned(have.channels), unsigned(have.format), have.freq, unsigned(have.samples));
     SDL_PauseAudioDevice(dev, 0);
     return dev;
+}
+
+// Soft limiter: unchanged up to 0.8, then eased towards 1 so boosted peaks round off instead of
+// clipping hard.
+inline float softLimit(float x) {
+    constexpr float t = 0.8f;
+    const float a = x < 0 ? -x : x;
+    if (a <= t) return x;
+    const float y = t + (1 - t) * std::tanh((a - t) / (1 - t));
+    return x < 0 ? -y : y;
+}
+
+// One grain of the port's samples into out (grain x devChannels floats), at Master Volume.
+// 7.1 to stereo (ITU-R BS.775): L = FL + 0.707 C + 0.707 (side L + back L), R likewise; the LFE
+// is left out. Both PS4 8-channel layouts put front L/R, centre and LFE first, and the
+// surround pairs (in either order) after them, which this does not need to tell apart.
+void mix(const AudioPort& p, const void* samples, std::vector<float>& out) {
+    const uint32_t n = p.grain, ch = p.channels, dch = p.devChannels;
+    out.resize(size_t(n) * dch);
+    auto in = [&](uint32_t i, uint32_t c) {
+        return p.sampleBytes == 4 ? static_cast<const float*>(samples)[size_t(i) * ch + c]
+                                  : static_cast<const int16_t*>(samples)[size_t(i) * ch + c] * (1.0f / 32768.0f);
+    };
+    const float gain = float(std::clamp(displaySettings().volume, 0, 400)) / 100.0f;
+    constexpr float k = 0.70710678f;
+    for (uint32_t i = 0; i < n; ++i) {
+        float* o = &out[size_t(i) * dch];
+        if (dch == ch) {
+            for (uint32_t c = 0; c < ch; ++c) o[c] = in(i, c);
+        } else if (ch == 1) {
+            o[0] = o[1] = in(i, 0);
+        } else { // 8 to 2
+            const float c = k * in(i, 2);
+            o[0] = in(i, 0) + c + k * (in(i, 4) + in(i, 6));
+            o[1] = in(i, 1) + c + k * (in(i, 5) + in(i, 7));
+        }
+        for (uint32_t c = 0; c < dch; ++c) o[c] = softLimit(o[c] * gain);
+    }
 }
 #endif
 
@@ -600,13 +649,14 @@ int32_t sceAudioOutOutput(int32_t h, const void* samples) {
     }
 #ifdef LPN_HAVE_SDL2
     if (p.dev) {
-        const uint32_t frameBytes = p.channels * p.sampleBytes, bytesPerMs = p.freq * frameBytes / 1000;
+        const uint32_t frameBytes = p.channels * p.sampleBytes;
+        const uint32_t devFrameBytes = p.devChannels * 4, bytesPerMs = p.freq * devFrameBytes / 1000;
         // LPN_AUDIO_MS: how much sound to keep queued (default 40 ms); more hides game hitches.
         static const uint32_t latencyMs = [] {
             const char* e = std::getenv("LPN_AUDIO_MS");
             return e ? uint32_t(std::atoi(e)) : 40u;
         }();
-        const uint32_t target = std::max(4 * p.grain * frameBytes, latencyMs * bytesPerMs);
+        const uint32_t target = std::max(4 * p.grain * devFrameBytes, latencyMs * bytesPerMs);
         if (p.outputs > 0 && SDL_GetQueuedAudioSize(p.dev) == 0) { // ran dry: an audible gap
             uint64_t n;
             {
@@ -640,7 +690,9 @@ int32_t sceAudioOutOutput(int32_t h, const void* samples) {
                          (unsigned long long)p.outputs, peak, SDL_GetQueuedAudioSize(p.dev),
                          SDL_GetAudioDeviceStatus(p.dev) == SDL_AUDIO_PLAYING ? "playing" : "not playing");
         }
-        if (samples && SDL_QueueAudio(p.dev, samples, p.grain * frameBytes) != 0) {
+        thread_local std::vector<float> mixed;
+        if (samples) mix(p, samples, mixed);
+        if (samples && SDL_QueueAudio(p.dev, mixed.data(), p.grain * devFrameBytes) != 0) {
             static std::atomic<int> logged{0};
             if (logged++ < 5) std::fprintf(stderr, "[audio] queue failed: %s\n", SDL_GetError());
         }

@@ -77,6 +77,17 @@ constexpr const char* kLodScaleNames[kLodScaleChoices] = {"0.5x", "1x (Original)
 constexpr double kLodScales[kLodScaleChoices] = {0.5, 1.0, 2.0, 4.0};
 constexpr int kLodScaleDefault = 1;
 
+// Master Volume: a gain on all of the game's sound, in percent. 100 plays it as the game mixes it;
+// above that is boosted, with a soft limiter keeping peaks from clipping (hle_services.cpp).
+constexpr int kVolumeChoices[] = {0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 125, 150, 175, 200};
+constexpr int kVolumeCount = int(sizeof kVolumeChoices / sizeof kVolumeChoices[0]);
+constexpr int kVolumeDefault = 100;
+// Speakers: the game mixes 7.1. Stereo folds it down to two channels itself (front at full level,
+// centre and surrounds at -3 dB, as ITU-R BS.775 does); Surround hands the 7.1 to the system.
+enum class Speakers { Stereo, Surround };
+constexpr int kSpeakerChoices = 2;
+constexpr const char* kSpeakerNames[kSpeakerChoices] = {"Stereo", "Surround 7.1"};
+
 struct DisplaySettings {
     WindowMode window = WindowMode::Windowed;
     // The game's 3D resolution; 0 keeps the game's own (1600x896, as on a base PS4).
@@ -109,6 +120,8 @@ struct DisplaySettings {
     // Draw the passes the native renderer has rebuilt (host/native, docs/native-renderer.md) with
     // its own shaders instead of the game's recompiled ones. Off draws everything as before.
     bool nativeRenderer = true;
+    int volume = kVolumeDefault; // percent, one of kVolumeChoices
+    Speakers speakers = Speakers::Stereo;
 };
 
 constexpr const char* kSettingsFile = "lpn-display.ini";

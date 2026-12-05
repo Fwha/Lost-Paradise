@@ -59,6 +59,18 @@ std::vector<std::string> scaleChoices(const DisplaySettings&) {
     return out;
 }
 
+int volumeIndex(const DisplaySettings& s) {
+    for (int i = 0; i < host::kVolumeCount; ++i)
+        if (host::kVolumeChoices[i] == s.volume) return i;
+    return int(std::find(std::begin(host::kVolumeChoices), std::end(host::kVolumeChoices), host::kVolumeDefault) -
+               std::begin(host::kVolumeChoices));
+}
+std::vector<std::string> volumeChoices(const DisplaySettings&) {
+    std::vector<std::string> out;
+    for (int v : host::kVolumeChoices) out.push_back(std::to_string(v) + "%");
+    return out;
+}
+
 const std::vector<Tab> kTabs = {
     {"Display",
      {
@@ -148,6 +160,18 @@ const std::vector<Tab> kTabs = {
           "shaders instead of the game's recompiled ones. Off draws everything as before.",
           false, nullptr, [](const DisplaySettings& s) { return int(s.nativeRenderer); },
           [](DisplaySettings& s, int v) { s.nativeRenderer = v; }},
+     }},
+    {"Audio",
+     {
+         {"Master Volume", "How loud the game plays. Above 100% boosts it, with a limiter keeping loud moments from distorting.",
+          false, volumeChoices, volumeIndex,
+          [](DisplaySettings& s, int i) { s.volume = host::kVolumeChoices[std::clamp(i, 0, host::kVolumeCount - 1)]; }},
+         {"Speakers",
+          "The game mixes 7.1 surround. Stereo folds it down to two channels for speakers and headphones; "
+          "Surround 7.1 sends all eight channels for a surround system.",
+          true, [](const DisplaySettings&) { return names(host::kSpeakerNames, host::kSpeakerChoices); },
+          [](const DisplaySettings& s) { return int(s.speakers); },
+          [](DisplaySettings& s, int i) { s.speakers = host::Speakers(std::clamp(i, 0, host::kSpeakerChoices - 1)); }},
      }},
     {"Controller",
      {

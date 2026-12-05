@@ -86,6 +86,22 @@ void uncapCutscenesChoose(int i) {
     saveDisplaySettings();
 }
 
+std::vector<std::string> volumeChoices() {
+    std::vector<std::string> out;
+    for (int v : kVolumeChoices) out.push_back(std::to_string(v) + "%");
+    return out;
+}
+int volumeValue() {
+    for (int i = 0; i < kVolumeCount; ++i)
+        if (kVolumeChoices[i] == displaySettings().volume) return i;
+    return 10; // 100%
+}
+void volumeChoose(int i) {
+    if (i < 0 || i >= kVolumeCount) return;
+    displaySettings().volume = kVolumeChoices[i]; // the audio ports read it at each output
+    saveDisplaySettings();
+}
+
 } // namespace
 
 // Descriptions stay on one line under the menu (about 90 characters): the game does not wrap them.
@@ -106,6 +122,8 @@ const std::vector<PcSetting>& pcSettings() {
          &upscalerChoices, &upscalerValue, &upscalerChoose},
         {"Anisotropic Filtering", "Keep textures sharp at glancing angles, like the ground ahead. Off: as the game sets them.",
          &anisoChoices, &anisoValue, &anisoChoose},
+        {"Master Volume", "How loud the game plays. Above 100% boosts it, with a limiter against distortion.",
+         &volumeChoices, &volumeValue, &volumeChoose},
         {"Native Renderer", "Draw the passes rebuilt for PC with their own shaders. Off: all as the game's own.", &onOff,
          &nativeValue, &nativeChoose},
     };
