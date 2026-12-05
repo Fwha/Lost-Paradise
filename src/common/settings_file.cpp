@@ -1,6 +1,7 @@
 #include "common/settings_file.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,6 +18,7 @@ const char* const kUpscalerKeys[kUpscalerChoices] = {"off", "dlss", "fsr"};
 const char* const kQualityKeys[kUpscaleQualities] = {"native", "quality", "balanced", "performance"};
 const char* const kButtonIconKeys[kButtonIconChoices] = {"playstation", "xbox", "switch", "auto"};
 const char* const kAspectKeys[kAspectChoices] = {"16:9", "16:10", "21:9"};
+const char* const kShadowKeys[kShadowQualities] = {"low", "original", "high"};
 
 } // namespace
 
@@ -45,7 +47,13 @@ double upscaleRatio(const DisplaySettings& s) {
 }
 
 void upscaledSceneSize(uint32_t outW, uint32_t outH, double ratio, uint32_t* w, uint32_t* h) {
-    if (ratio <= 1.0) {
+    if (ratio == 1.0 || ratio <= 0) {
+        *w = outW, *h = outH;
+        return;
+    }
+    if (ratio < 1.0) // bigger than the output: no more pixels than 3840x2160, and no side past 4064
+        ratio = std::max({ratio, std::sqrt(double(outW) * outH / (3840.0 * 2160.0)), outW / 4064.0, outH / 4064.0});
+    if (ratio == 1.0) {
         *w = outW, *h = outH;
         return;
     }
@@ -97,6 +105,15 @@ void readSettings(const std::string& path, DisplaySettings& s) {
             s.anisotropy = 0;
             for (int i = 1; i < kAnisoCount; ++i)
                 if (std::atoi(value) == kAnisoChoices[i]) s.anisotropy = kAnisoChoices[i];
+        } else if (!std::strcmp(key, "render_scale")) {
+            const int v = std::atoi(value);
+            for (int c : kRenderScaleChoices)
+                if (v == c) s.renderScale = c;
+        } else if (!std::strcmp(key, "ssao")) {
+            s.ssao = std::strcmp(value, "off") != 0;
+        } else if (!std::strcmp(key, "shadow_quality")) {
+            for (int i = 0; i < kShadowQualities; ++i)
+                if (!std::strcmp(value, kShadowKeys[i])) s.shadowQuality = ShadowQuality(i);
         } else if (!std::strcmp(key, "uncap_cutscenes")) {
             s.uncapCutscenes = !std::strcmp(value, "on");
         } else if (!std::strcmp(key, "vsync")) {
@@ -125,6 +142,9 @@ bool writeSettings(const std::string& path, const DisplaySettings& s) {
     std::fprintf(f, "aspect = %s\n", kAspectKeys[int(s.aspect)]);
     if (s.anisotropy) std::fprintf(f, "anisotropy = %dx\n", s.anisotropy);
     else std::fprintf(f, "anisotropy = off\n");
+    std::fprintf(f, "render_scale = %d\n", s.renderScale);
+    std::fprintf(f, "ssao = %s\n", s.ssao ? "on" : "off");
+    std::fprintf(f, "shadow_quality = %s\n", kShadowKeys[int(s.shadowQuality)]);
     std::fprintf(f, "vsync = %s\n", s.vsync ? "on" : "off");
     std::fprintf(f, "uncap_cutscenes = %s\n", s.uncapCutscenes ? "on" : "off");
     std::fprintf(f, "precompile_shaders = %s\n", s.precompileShaders ? "on" : "off");

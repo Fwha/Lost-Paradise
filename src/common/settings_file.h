@@ -41,6 +41,21 @@ double aspectValue(AspectRatio a); // 16/9, 16/10, 64/27 (2560x1080)
 constexpr int kAnisoChoices[] = {0, 2, 4, 8, 16};
 constexpr int kAnisoCount = int(sizeof kAnisoChoices / sizeof kAnisoChoices[0]);
 constexpr const char* kAnisoNames[kAnisoCount] = {"Off", "2x", "4x", "8x", "16x"};
+// Render Scale: the 3D scene drawn at this percentage of the resolution (each side), then scaled
+// to it by the game's own final pass, as the base PS4 does from 1600x896 to 1920x1080. Above 100
+// draws it bigger and scales it down (supersampling). Only with the Upscaler off: an upscaler's
+// quality sets the scene's size itself. The scene is kept to 3840x2160 at most (the most the game
+// draws, in its PS4 Pro 4K mode).
+constexpr int kRenderScaleChoices[] = {50, 60, 70, 75, 80, 90, 100, 125, 150, 175, 200};
+constexpr int kRenderScaleCount = int(sizeof kRenderScaleChoices / sizeof kRenderScaleChoices[0]);
+constexpr int kRenderScaleDefault = 100;
+
+// Shadow Quality: the size of the game's shadow maps (graphics_quality.h). Original is the PS4's
+// 1024x1024; Low halves it, High doubles it.
+enum class ShadowQuality { Low, Original, High };
+constexpr int kShadowQualities = 3;
+constexpr const char* kShadowQualityNames[kShadowQualities] = {"Low", "Original", "High"};
+constexpr int kShadowMapSizes[kShadowQualities] = {512, 1024, 2048};
 
 struct DisplaySettings {
     WindowMode window = WindowMode::Windowed;
@@ -55,6 +70,10 @@ struct DisplaySettings {
     ButtonIcons buttonIcons = ButtonIcons::PlayStation; // as the game draws its own
     AspectRatio aspect = AspectRatio::Wide16x9;
     int anisotropy = 0; // one of kAnisoChoices
+    int renderScale = kRenderScaleDefault; // percent, one of kRenderScaleChoices
+    // The game's screen-space ambient occlusion (graphics_quality.h). Off draws no occlusion.
+    bool ssao = true;
+    ShadowQuality shadowQuality = ShadowQuality::Original;
     // Present each frame at the monitor's refresh (no tearing). Off shows it as soon as it is
     // ready; the frame rate cap still paces the game.
     bool vsync = true;
@@ -82,6 +101,7 @@ void renderSize(const DisplaySettings& s, uint32_t* width, uint32_t* height);
 // How much smaller than the output the scene is drawn: 1 without an upscaler or at Native.
 double upscaleRatio(const DisplaySettings& s);
 // The scene's size for an output of outW x outH at a ratio: each side divided by it, to 8 pixels.
+// A ratio below 1 (Render Scale above 100%) draws it bigger, to 3840x2160 at most.
 void upscaledSceneSize(uint32_t outW, uint32_t outH, double ratio, uint32_t* w, uint32_t* h);
 
 // The choices the menus offer.

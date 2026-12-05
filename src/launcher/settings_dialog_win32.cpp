@@ -55,7 +55,7 @@ void fill(const Row& r, const host::DisplaySettings& s) {
     SendMessageW(r.control, CB_SETCURSEL, WPARAM(r.option->get(s)), 0);
 }
 
-// Greys out each row whose `needs` row is at its first choice (Off).
+// Greys out each row whose `needs` row is at its first choice (Off), or with needsOff at another.
 void updateEnabled(const State& st) {
     for (const Row& r : st.rows) {
         if (!r.option->needs) continue;
@@ -64,6 +64,7 @@ void updateEnabled(const State& st) {
             if (o.tab == r.tab && !std::strcmp(o.option->label, r.option->needs))
                 on = (o.option->checkbox() ? SendMessageW(o.control, BM_GETCHECK, 0, 0) == BST_CHECKED
                                            : SendMessageW(o.control, CB_GETCURSEL, 0, 0) > 0);
+        if (r.option->needsOff) on = !on;
         if (r.label) EnableWindow(r.label, on);
         EnableWindow(r.control, on);
     }

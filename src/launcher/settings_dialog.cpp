@@ -47,6 +47,18 @@ int anisoIndex(const DisplaySettings& s) {
     return 0;
 }
 
+int scaleIndex(const DisplaySettings& s) {
+    for (int i = 0; i < host::kRenderScaleCount; ++i)
+        if (host::kRenderScaleChoices[i] == s.renderScale) return i;
+    return int(std::find(std::begin(host::kRenderScaleChoices), std::end(host::kRenderScaleChoices), host::kRenderScaleDefault) -
+               std::begin(host::kRenderScaleChoices));
+}
+std::vector<std::string> scaleChoices(const DisplaySettings&) {
+    std::vector<std::string> out;
+    for (int p : host::kRenderScaleChoices) out.push_back(std::to_string(p) + "%");
+    return out;
+}
+
 const std::vector<Tab> kTabs = {
     {"Display",
      {
@@ -91,6 +103,19 @@ const std::vector<Tab> kTabs = {
               s.upscaleQuality = host::UpscaleQuality(std::clamp(i, 0, host::kUpscaleQualities - 1));
           },
           "Upscaler"},
+         {"Render Scale",
+          "Draw the 3D scene at this share of the resolution and scale it to fit: below 100% for speed, above it for a "
+          "sharper picture (at most 3840x2160). With an Upscaler on, its quality sets this instead.",
+          true, scaleChoices, scaleIndex,
+          [](DisplaySettings& s, int i) { s.renderScale = host::kRenderScaleChoices[std::clamp(i, 0, host::kRenderScaleCount - 1)]; },
+          "Upscaler", true},
+         {"Shadow Quality",
+          "The size of the shadow maps: Original is the PS4's (1024x1024). High doubles it for sharper shadows; Low halves it for speed.",
+          true, [](const DisplaySettings&) { return names(host::kShadowQualityNames, host::kShadowQualities); },
+          [](const DisplaySettings& s) { return int(s.shadowQuality); },
+          [](DisplaySettings& s, int i) { s.shadowQuality = host::ShadowQuality(std::clamp(i, 0, host::kShadowQualities - 1)); }},
+         {"SSAO", "Ambient occlusion: the soft shading where things meet, such as under people's feet and in corners. Off for speed.",
+          true, nullptr, [](const DisplaySettings& s) { return int(s.ssao); }, [](DisplaySettings& s, int v) { s.ssao = v; }},
          {"Anisotropic Filtering", "Keep textures sharp at a glancing angle, such as the ground ahead. Up to what your GPU supports.",
           false, [](const DisplaySettings&) { return names(host::kAnisoNames, host::kAnisoCount); }, anisoIndex,
           [](DisplaySettings& s, int i) { s.anisotropy = host::kAnisoChoices[std::clamp(i, 0, host::kAnisoCount - 1)]; }},

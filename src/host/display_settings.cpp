@@ -108,10 +108,14 @@ const uint8_t* gEbootBase = nullptr;
 size_t gEbootSize = 0;
 } // namespace
 
-bool patchRenderResolution(Module& eboot, uint32_t width, uint32_t height, double upscale) {
+bool patchRenderResolution(Module& eboot, uint32_t width, uint32_t height, double upscale, double gameScale) {
     gEbootBase = eboot.base(), gEbootSize = eboot.size();
     const uint32_t askedW = width, askedH = height;
+    // Render Scale (no upscaler): the scene this much smaller (or, below 1, bigger) than the
+    // resolution, which the game's own final pass scales to its output.
+    const bool ownScale = upscale <= 1.0 && gameScale > 0 && std::fabs(gameScale - 1.0) > 1e-6;
     if ((!width || !height) && upscale > 1.0) width = 1920, height = 1080; // the game's own output
+    if ((!width || !height) && ownScale) width = 1600, height = 896;     // the game's own scene
     if (!width || !height) return true;
     // The eboot's display setup (0x55d5e0, given argc/argv) stores the render width and height
     // (0x239d5ec/ee) and the output size (0x239d5f0/f2) as 16-bit values: 1600x896 on a base
@@ -175,7 +179,7 @@ bool patchRenderResolution(Module& eboot, uint32_t width, uint32_t height, doubl
     if (upscale > 1.0 && !sized) width = 1920, height = 1080;
     // The scene's size: the picture's, or smaller by the upscale ratio.
     uint32_t sceneW = width, sceneH = height;
-    upscaledSceneSize(width, height, upscale, &sceneW, &sceneH);
+    upscaledSceneSize(width, height, ownScale ? gameScale : upscale, &sceneW, &sceneH);
     for (const Store& s : kStores) {
         if (s.output && !sized) continue;
         const uint16_t v = uint16_t(s.output ? (s.isWidth ? width : height) : (s.isWidth ? sceneW : sceneH));
@@ -195,9 +199,10 @@ bool patchRenderResolution(Module& eboot, uint32_t width, uint32_t height, doubl
         gSceneW = sceneW, gSceneH = sceneH;
         gUpOutW = sized ? width : 1920, gUpOutH = sized ? height : 1080;
     }
-    std::fprintf(stderr, "[display] rendering at %ux%u (output %ux%u)%s%s\n", sceneW, sceneH, sized ? width : 1920,
+    std::fprintf(stderr, "[display] rendering at %ux%u (output %ux%u)%s%s%s\n", sceneW, sceneH, sized ? width : 1920,
                  sized ? height : 1080, wide ? ", 3D view widened to match, HUD kept 16:9" : "",
-                 upscale > 1.0 ? ", upscaled by the renderer" : "");
+                 upscale > 1.0 ? ", upscaled by the renderer" : "",
+                 ownScale ? (gameScale > 1.0 ? ", render scale below 100%" : ", render scale above 100%") : "");
     return true;
 }
 

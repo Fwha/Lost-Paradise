@@ -53,6 +53,7 @@ add_executable(lpn-host
     stb_impl.cpp
     display_menu.cpp
     display_settings.cpp
+    graphics_quality.cpp
     tls.cpp
     mman_win.cpp
     $<$<BOOL:${WIN32}>:${PROJECT_SOURCE_DIR}/packaging/windows/host.rc>

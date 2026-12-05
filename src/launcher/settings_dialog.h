@@ -27,6 +27,9 @@ struct Option {
     // The label of another row on the tab that this one only matters with: greyed out while that
     // row is at its first choice (Upscale Quality with the Upscaler Off).
     const char* needs = nullptr;
+    // Greyed out the other way round: while that row is NOT at its first choice (Render Scale with
+    // an Upscaler on, which sets the scene's size itself).
+    bool needsOff = false;
     bool checkbox() const { return !choices; }
 };
 
