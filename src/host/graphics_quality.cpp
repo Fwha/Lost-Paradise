@@ -99,6 +99,24 @@ bool patchDrawDistance(Module& eboot, int choice) {
     return true;
 }
 
+bool patchCrowdSize(Module& eboot, int size) {
+    if (size >= 255 || size <= 0) return true;
+    // movl $0xff,0x5484(%r15); mov $0x7f,%eax
+    constexpr uint32_t kAt = 0xcf98f4;
+    static const uint8_t kWas[] = {0x41, 0xc7, 0x87, 0x84, 0x54, 0x00, 0x00, 0xff, 0x00,
+                                   0x00, 0x00, 0xb8, 0x7f, 0x00, 0x00, 0x00};
+    uint8_t* p = eboot.base() + kAt;
+    if (std::memcmp(p, kWas, sizeof kWas) != 0) {
+        std::fprintf(stderr, "[graphics] unexpected eboot wanderer code: crowd size left as it is\n");
+        return false;
+    }
+    const int32_t full = size, half = size / 2;
+    std::memcpy(p + 7, &full, 4);
+    std::memcpy(p + 12, &half, 4);
+    std::fprintf(stderr, "[graphics] crowd: at most %d passers-by (the game's: 255)\n", size);
+    return true;
+}
+
 namespace {
 
 constexpr uint8_t kProgramStart[4] = {0xff, 0x03, 0xeb, 0xbe}; // s_mov_b32 vcc_hi, <literal>

@@ -120,6 +120,12 @@ const std::vector<Tab> kTabs = {
           true, [](const DisplaySettings&) { return names(host::kDrawDistanceNames, host::kDrawDistances); },
           [](const DisplaySettings& s) { return int(s.drawDistance); },
           [](DisplaySettings& s, int i) { s.drawDistance = host::DrawDistance(std::clamp(i, 0, host::kDrawDistances - 1)); }},
+         {"Geometry Quality",
+          "How many passers-by walk the streets at once: Original is the PS4's (up to 255). "
+          "Medium and Low keep half and a quarter of that, for speed. The game has no room for more.",
+          true, [](const DisplaySettings&) { return names(host::kGeometryQualityNames, host::kGeometryQualities); },
+          [](const DisplaySettings& s) { return int(s.geometryQuality); },
+          [](DisplaySettings& s, int i) { s.geometryQuality = host::GeometryQuality(std::clamp(i, 0, host::kGeometryQualities - 1)); }},
          {"SSAO", "Ambient occlusion: the soft shading where things meet, such as under people's feet and in corners. Off for speed.",
           true, nullptr, [](const DisplaySettings& s) { return int(s.ssao); }, [](DisplaySettings& s, int v) { s.ssao = v; }},
          {"Anisotropic Filtering", "Keep textures sharp at a glancing angle, such as the ground ahead. Up to what your GPU supports.",

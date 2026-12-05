@@ -20,6 +20,7 @@ const char* const kButtonIconKeys[kButtonIconChoices] = {"playstation", "xbox", 
 const char* const kAspectKeys[kAspectChoices] = {"16:9", "16:10", "21:9"};
 const char* const kShadowKeys[kShadowQualities] = {"low", "original", "high"};
 const char* const kDrawDistanceKeys[kDrawDistances] = {"near", "original", "far"};
+const char* const kGeometryKeys[kGeometryQualities] = {"low", "medium", "original"};
 
 } // namespace
 
@@ -118,6 +119,9 @@ void readSettings(const std::string& path, DisplaySettings& s) {
         } else if (!std::strcmp(key, "draw_distance")) {
             for (int i = 0; i < kDrawDistances; ++i)
                 if (!std::strcmp(value, kDrawDistanceKeys[i])) s.drawDistance = DrawDistance(i);
+        } else if (!std::strcmp(key, "geometry_quality")) {
+            for (int i = 0; i < kGeometryQualities; ++i)
+                if (!std::strcmp(value, kGeometryKeys[i])) s.geometryQuality = GeometryQuality(i);
         } else if (!std::strcmp(key, "uncap_cutscenes")) {
             s.uncapCutscenes = !std::strcmp(value, "on");
         } else if (!std::strcmp(key, "vsync")) {
@@ -150,6 +154,7 @@ bool writeSettings(const std::string& path, const DisplaySettings& s) {
     std::fprintf(f, "ssao = %s\n", s.ssao ? "on" : "off");
     std::fprintf(f, "shadow_quality = %s\n", kShadowKeys[int(s.shadowQuality)]);
     std::fprintf(f, "draw_distance = %s\n", kDrawDistanceKeys[int(s.drawDistance)]);
+    std::fprintf(f, "geometry_quality = %s\n", kGeometryKeys[int(s.geometryQuality)]);
     std::fprintf(f, "vsync = %s\n", s.vsync ? "on" : "off");
     std::fprintf(f, "uncap_cutscenes = %s\n", s.uncapCutscenes ? "on" : "off");
     std::fprintf(f, "precompile_shaders = %s\n", s.precompileShaders ? "on" : "off");

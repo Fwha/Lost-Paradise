@@ -63,6 +63,13 @@ enum class DrawDistance { Near, Original, Far };
 constexpr int kDrawDistances = 3;
 constexpr const char* kDrawDistanceNames[kDrawDistances] = {"Near", "Original", "Far"};
 
+// Geometry Quality: how many passers-by the game keeps on the streets at once
+// (graphics_quality.h). Original is the PS4's 255; the game has no room for more.
+enum class GeometryQuality { Low, Medium, Original };
+constexpr int kGeometryQualities = 3;
+constexpr const char* kGeometryQualityNames[kGeometryQualities] = {"Low", "Medium", "Original"};
+constexpr int kCrowdSizes[kGeometryQualities] = {64, 128, 255};
+
 struct DisplaySettings {
     WindowMode window = WindowMode::Windowed;
     // The game's 3D resolution; 0 keeps the game's own (1600x896, as on a base PS4).
@@ -81,6 +88,7 @@ struct DisplaySettings {
     bool ssao = true;
     ShadowQuality shadowQuality = ShadowQuality::Original;
     DrawDistance drawDistance = DrawDistance::Original;
+    GeometryQuality geometryQuality = GeometryQuality::Original;
     // Present each frame at the monitor's refresh (no tearing). Off shows it as soon as it is
     // ready; the frame rate cap still paces the game.
     bool vsync = true;

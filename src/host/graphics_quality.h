@@ -22,6 +22,13 @@ bool patchShadowMaps(Module& eboot, int size);
 // Near keeps rings 0-1, Far takes all of them. Returns false on an unexpected eboot.
 bool patchDrawDistance(Module& eboot, int choice);
 
+// Geometry Quality: the most passers-by ("wanderers") the game keeps out at once. Its wanderer
+// manager makes a pool of 255 (127 off the main city) and caps those out each frame at
+// +0x5484: 255, or 127 in battle or a reduced mode (0xcf98f4). This lowers both caps to `size`
+// and half of it; the pool, and so the most there can be, stays the game's. Returns false on an
+// unexpected eboot.
+bool patchCrowdSize(Module& eboot, int size);
+
 // SSAO off: the host file to open for `path` (a game file). For the shader archive that holds
 // the SSAO term (data/shader/sh_devil_ps4.par, fx_ssao_test*.fxo) it is a copy in
 // lpn-data/graphics whose SSAO term programs write "no occlusion" (1.0) instead, so the game's
