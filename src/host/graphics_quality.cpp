@@ -82,6 +82,58 @@ bool patchShadowMaps(Module& eboot, int size) {
     return true;
 }
 
+bool patchDrawDistance(Module& eboot, int choice) {
+    if (choice == 1) return true;
+    // mov %rax,0x10(%rsp); call 0xa4ce20; cmp $0x2,%eax; mov 0x20(%rsp),%r9; mov 0x10(%rsp),%rax;
+    // mov %ebx,%r10d; ja +7
+    constexpr uint32_t kAt = 0xa4c230;
+    static const uint8_t kWas[] = {0xe8, 0xeb, 0x0b, 0x00, 0x00, 0x83, 0xf8, 0x02, 0x4c, 0x8b, 0x4c, 0x24, 0x20,
+                                   0x48, 0x8b, 0x44, 0x24, 0x10, 0x41, 0x89, 0xda, 0x77, 0x07};
+    uint8_t* p = eboot.base() + kAt;
+    if (std::memcmp(p, kWas, sizeof kWas) != 0) {
+        std::fprintf(stderr, "[graphics] unexpected eboot area streaming code: draw distance left as it is\n");
+        return false;
+    }
+    p[7] = choice == 0 ? 1 : 4; // the last ring the game streams in full detail (5: not listed)
+    std::fprintf(stderr, "[graphics] draw distance: full-detail areas to ring %d (the game's: 2)\n", p[7]);
+    return true;
+}
+
+bool patchCrowdSize(Module& eboot, int size) {
+    if (size >= 255 || size <= 0) return true;
+    // movl $0xff,0x5484(%r15); mov $0x7f,%eax
+    constexpr uint32_t kAt = 0xcf98f4;
+    static const uint8_t kWas[] = {0x41, 0xc7, 0x87, 0x84, 0x54, 0x00, 0x00, 0xff, 0x00,
+                                   0x00, 0x00, 0xb8, 0x7f, 0x00, 0x00, 0x00};
+    uint8_t* p = eboot.base() + kAt;
+    if (std::memcmp(p, kWas, sizeof kWas) != 0) {
+        std::fprintf(stderr, "[graphics] unexpected eboot wanderer code: crowd size left as it is\n");
+        return false;
+    }
+    const int32_t full = size, half = size / 2;
+    std::memcpy(p + 7, &full, 4);
+    std::memcpy(p + 12, &half, 4);
+    std::fprintf(stderr, "[graphics] crowd: at most %d passers-by (the game's: 255)\n", size);
+    return true;
+}
+
+bool patchCrowdLod(Module& eboot, double scale) {
+    if (scale == 1.0 || scale <= 0) return true;
+    constexpr uint32_t kAt = 0x2008580;
+    const float was[8] = {225, 225, 225, 225, 2500, 2500, 2500, 2500};
+    uint8_t* p = eboot.base() + kAt;
+    if (std::memcmp(p, was, sizeof was) != 0) {
+        std::fprintf(stderr, "[graphics] unexpected eboot crowd LoD distances: left as they are\n");
+        return false;
+    }
+    float now[8];
+    for (int i = 0; i < 8; ++i) now[i] = float(was[i] * scale * scale);
+    std::memcpy(p, now, sizeof now);
+    std::fprintf(stderr, "[graphics] crowd LoD: full detail to %.0f m, reduced to %.0f m (the game's: 15, 50)\n",
+                 15 * scale, 50 * scale);
+    return true;
+}
+
 namespace {
 
 constexpr uint8_t kProgramStart[4] = {0xff, 0x03, 0xeb, 0xbe}; // s_mov_b32 vcc_hi, <literal>

@@ -57,6 +57,26 @@ constexpr int kShadowQualities = 3;
 constexpr const char* kShadowQualityNames[kShadowQualities] = {"Low", "Original", "High"};
 constexpr int kShadowMapSizes[kShadowQualities] = {512, 1024, 2048};
 
+// Draw Distance: how far around the player the game streams in its full-detail map areas
+// (graphics_quality.h); past them it draws its low-detail stand-ins. Original is the PS4's.
+enum class DrawDistance { Near, Original, Far };
+constexpr int kDrawDistances = 3;
+constexpr const char* kDrawDistanceNames[kDrawDistances] = {"Near", "Original", "Far"};
+
+// Geometry Quality: how many passers-by the game keeps on the streets at once
+// (graphics_quality.h). Original is the PS4's 255; the game has no room for more.
+enum class GeometryQuality { Low, Medium, Original };
+constexpr int kGeometryQualities = 3;
+constexpr const char* kGeometryQualityNames[kGeometryQualities] = {"Low", "Medium", "Original"};
+constexpr int kCrowdSizes[kGeometryQualities] = {64, 128, 255};
+
+// LoD Scaling: a multiplier on the distances at which passers-by drop to less frequent updates
+// (graphics_quality.h). Scenery detail by distance is Draw Distance's.
+constexpr int kLodScaleChoices = 4;
+constexpr const char* kLodScaleNames[kLodScaleChoices] = {"0.5x", "1x (Original)", "2x", "4x"};
+constexpr double kLodScales[kLodScaleChoices] = {0.5, 1.0, 2.0, 4.0};
+constexpr int kLodScaleDefault = 1;
+
 struct DisplaySettings {
     WindowMode window = WindowMode::Windowed;
     // The game's 3D resolution; 0 keeps the game's own (1600x896, as on a base PS4).
@@ -74,6 +94,9 @@ struct DisplaySettings {
     // The game's screen-space ambient occlusion (graphics_quality.h). Off draws no occlusion.
     bool ssao = true;
     ShadowQuality shadowQuality = ShadowQuality::Original;
+    DrawDistance drawDistance = DrawDistance::Original;
+    GeometryQuality geometryQuality = GeometryQuality::Original;
+    int lodScale = kLodScaleDefault; // index into kLodScales
     // Present each frame at the monitor's refresh (no tearing). Off shows it as soon as it is
     // ready; the frame rate cap still paces the game.
     bool vsync = true;
