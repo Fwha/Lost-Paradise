@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <commctrl.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -21,8 +22,21 @@ namespace {
 
 constexpr int kDefaultsId = 100, kTabId = 101, kFirstControlId = 200;
 // The layout at 96 DPI.
-constexpr int kClientW = 604, kBannerH = 80, kMargin = 10, kTabH = 330, kRowH = 28, kLabelW = 180, kControlW = 240;
+constexpr int kClientW = 604, kBannerH = 80, kMargin = 10, kMinTabH = 330, kRowH = 28, kLabelW = 180, kControlW = 240;
 constexpr int kButtonW = 130, kButtonH = 26;
+// Tab page: the rows start kRowsTop below the tab control's top; the note (two lines) sits
+// kNoteBottom above its bottom, with a gap of kNoteGap under the last row.
+constexpr int kRowsTop = 36, kNoteH = 36, kNoteBottom = 46, kNoteGap = 6;
+
+// The tab control's height: enough for the tab with the most rows and its note.
+int tabHeight() {
+    int h = kMinTabH;
+    for (const Tab& t : tabs()) {
+        const int note = tabNote(t).empty() ? 0 : kNoteGap + kNoteBottom;
+        h = std::max(h, kRowsTop + int(t.options.size()) * kRowH + note + 4);
+    }
+    return h;
+}
 
 std::wstring wide(const std::string& s) {
     std::wstring w(size_t(MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0)), L'\0');
@@ -175,7 +189,8 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
     auto px = [dpi](int v) { return MulDiv(v, int(dpi), 96); };
     const bool hasBanner = !art.rgba.empty();
     const int bannerH = hasBanner ? kBannerH : 0;
-    const int tabY = bannerH + kMargin, buttonsY = tabY + kTabH + kMargin;
+    const int tabH = tabHeight();
+    const int tabY = bannerH + kMargin, buttonsY = tabY + tabH + kMargin;
     const int clientH = buttonsY + kButtonH + kMargin;
 
     State st;
@@ -215,7 +230,7 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
     }
 
     st.tabCtl = make(WC_TABCONTROLW, L"", WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP, kMargin, tabY,
-                     kClientW - 2 * kMargin, kTabH, kTabId);
+                     kClientW - 2 * kMargin, tabH, kTabId);
     HWND tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
                                 CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, st.wnd, nullptr, inst, nullptr);
     SendMessageW(tips, TTM_SETMAXTIPWIDTH, 0, px(360));
@@ -232,7 +247,7 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
         SendMessageW(tips, TTM_ADDTOOLW, 0, LPARAM(&ti));
     };
 
-    const int x0 = kMargin + 14, y0 = tabY + 36, cx = x0 + kLabelW;
+    const int x0 = kMargin + 14, y0 = tabY + kRowsTop, cx = x0 + kLabelW;
     for (int ti = 0; ti < int(tabs().size()); ++ti) {
         const Tab& t = tabs()[size_t(ti)];
         std::wstring name = wide(t.name);
@@ -256,7 +271,7 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
             y += kRowH;
         }
         if (const std::string note = tabNote(t); !note.empty())
-            st.notes.push_back({ti, make(L"STATIC", wide(note), SS_LEFT, x0, tabY + kTabH - 46, kClientW - 2 * x0, 36, nextId++)});
+            st.notes.push_back({ti, make(L"STATIC", wide(note), SS_LEFT, x0, tabY + tabH - kNoteBottom, kClientW - 2 * x0, kNoteH, nextId++)});
     }
     // The tab control under the controls on its pages.
     SetWindowPos(st.tabCtl, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
