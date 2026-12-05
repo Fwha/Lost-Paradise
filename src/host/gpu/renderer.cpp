@@ -998,27 +998,32 @@ public:
     // ahead (resolveAhead) need no lookups here.
     void prefetchAhead() {
         const size_t n = taken_.size();
-        if (takenNext_ + 6 < n) { // the resource list headers
-            const DrawAnalysis& x = *taken_[takenNext_ + 6];
-            for (const gcn::Program* p : {&x.vs, &x.ps}) {
+        prefetchDraws([&](size_t k) -> const DrawAnalysis* { return takenNext_ + k < n ? taken_[takenNext_ + k].get() : nullptr; });
+    }
+    // The three steps for the draws `at(k)` k places ahead (null past the end): prefetchAhead's on
+    // the recorder, recordSegment's on a recorder thread, whose draws all come from the analysis
+    // workers' cores (most of nativeBuild was waiting on those lines).
+    template <typename At> void prefetchDraws(At at) {
+        if (const DrawAnalysis* x = at(6)) { // the resource list headers
+            for (const gcn::Program* p : {&x->vs, &x->ps}) {
                 __builtin_prefetch(&p->buffers);
                 __builtin_prefetch(&p->images);
+                __builtin_prefetch(&p->data);
             }
-            __builtin_prefetch(&x.vsRes);
-            __builtin_prefetch(&x.psRes);
+            __builtin_prefetch(&x->vsRes);
+            __builtin_prefetch(&x->psRes);
         }
-        if (takenNext_ + 3 < n) { // the resource lists themselves, and their bindings resolved ahead
-            const DrawAnalysis& x = *taken_[takenNext_ + 3];
-            for (const gcn::Program* p : {&x.vs, &x.ps}) {
+        if (const DrawAnalysis* x = at(3)) { // the resource lists themselves, their bindings resolved ahead, the draw data's start
+            for (const gcn::Program* p : {&x->vs, &x->ps}) {
                 prefetchRange(p->buffers.data(), p->buffers.size() * sizeof(gcn::BufferResource));
                 prefetchRange(p->images.data(), p->images.size() * sizeof(gcn::ImageResource));
+                prefetchRange(p->data.data(), std::min<size_t>(p->data.size() * 4, 256));
             }
-            prefetchRange(x.vsRes.data(), x.vsRes.size() * sizeof(BufRes));
-            prefetchRange(x.psRes.data(), x.psRes.size() * sizeof(BufRes));
+            prefetchRange(x->vsRes.data(), x->vsRes.size() * sizeof(BufRes));
+            prefetchRange(x->psRes.data(), x->psRes.size() * sizeof(BufRes));
         }
-        if (takenNext_ + 1 < n) { // the image memo entries for its images
-            const DrawAnalysis& x = *taken_[takenNext_ + 1];
-            for (const gcn::Program* p : {&x.vs, &x.ps})
+        if (const DrawAnalysis* x = at(1)) { // the image memo entries for its images
+            for (const gcn::Program* p : {&x->vs, &x->ps})
                 for (const gcn::ImageResource& t : p->images) prefetchRange(&imageMemos_[imageMemoSet(t)], 2 * sizeof(ImageMemo));
         }
     }
@@ -5731,8 +5736,12 @@ void main() {
             out.range = std::min<VkDeviceSize>(size + out.byteOffset, vk_.props.limits.maxStorageBufferRange);
             return true;
         };
+        // Bindings an analysis worker resolved (resolveAhead), if none has gone stale since:
+        // no VRAM copy or import lookups here.
+        const std::vector<BufRes>* pre = aheadFor(a, a.vs);
         int32_t slot = 0;
-        for (const gcn::BufferResource& b : a.vs.buffers) {
+        for (size_t bi = 0; bi < a.vs.buffers.size(); ++bi) {
+            const gcn::BufferResource& b = a.vs.buffers[bi];
             native::VertexBuffer vb;
             if (a.vs.fetchSite && b.pc == a.vs.fetchSite) { // a fetch slot: its control word (gcn analysis fetch())
                 vb.slot = slot++;
@@ -5745,7 +5754,16 @@ void main() {
                 }
             }
             if (!b.known || b.store) return false;
-            if (!buffer(b.base(), bindSize(b), vb.data)) return false;
+            if (pre && (*pre)[bi].info.buffer) {
+                const BufRes& res = (*pre)[bi];
+                vb.data.buffer = res.info.buffer;
+                vb.data.offset = res.info.offset;
+                vb.data.byteOffset = res.words[0];
+                vb.data.range = res.info.range;
+                ++R().prof_.resolvedAhead;
+            } else if (!buffer(b.base(), bindSize(b), vb.data)) {
+                return false;
+            }
             vb.stride = b.stride(), vb.records = b.numRecords(), vb.dfmt = b.dfmt, vb.nfmt = b.nfmt;
             vb.dstSel = b.sharp[3] & 0xFFF;
             vb.pc = uint32_t(b.pc - a.vs.launch.entry);
@@ -10565,7 +10583,11 @@ private:
         beginSecondary(sl);
         {
             ProfScope ps(rc.prof_, kProfRenderer);
-            for (SegItem& it : g.items) {
+            const size_t n = g.items.size();
+            for (size_t i = 0; i < n; ++i) {
+                SegItem& it = g.items[i];
+                if (prefetch_)
+                    prefetchDraws([&](size_t k) -> const DrawAnalysis* { return i + k < n ? g.items[i + k].a.get() : nullptr; });
                 Recycle recycle{*this, it.a};
                 recordDraw(it.d, it.r, it.a);
             }
