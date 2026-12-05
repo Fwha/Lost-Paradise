@@ -82,6 +82,23 @@ bool patchShadowMaps(Module& eboot, int size) {
     return true;
 }
 
+bool patchDrawDistance(Module& eboot, int choice) {
+    if (choice == 1) return true;
+    // mov %rax,0x10(%rsp); call 0xa4ce20; cmp $0x2,%eax; mov 0x20(%rsp),%r9; mov 0x10(%rsp),%rax;
+    // mov %ebx,%r10d; ja +7
+    constexpr uint32_t kAt = 0xa4c230;
+    static const uint8_t kWas[] = {0xe8, 0xeb, 0x0b, 0x00, 0x00, 0x83, 0xf8, 0x02, 0x4c, 0x8b, 0x4c, 0x24, 0x20,
+                                   0x48, 0x8b, 0x44, 0x24, 0x10, 0x41, 0x89, 0xda, 0x77, 0x07};
+    uint8_t* p = eboot.base() + kAt;
+    if (std::memcmp(p, kWas, sizeof kWas) != 0) {
+        std::fprintf(stderr, "[graphics] unexpected eboot area streaming code: draw distance left as it is\n");
+        return false;
+    }
+    p[7] = choice == 0 ? 1 : 4; // the last ring the game streams in full detail (5: not listed)
+    std::fprintf(stderr, "[graphics] draw distance: full-detail areas to ring %d (the game's: 2)\n", p[7]);
+    return true;
+}
+
 namespace {
 
 constexpr uint8_t kProgramStart[4] = {0xff, 0x03, 0xeb, 0xbe}; // s_mov_b32 vcc_hi, <literal>

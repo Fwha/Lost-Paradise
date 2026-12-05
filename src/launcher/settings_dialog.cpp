@@ -114,6 +114,12 @@ const std::vector<Tab> kTabs = {
           true, [](const DisplaySettings&) { return names(host::kShadowQualityNames, host::kShadowQualities); },
           [](const DisplaySettings& s) { return int(s.shadowQuality); },
           [](DisplaySettings& s, int i) { s.shadowQuality = host::ShadowQuality(std::clamp(i, 0, host::kShadowQualities - 1)); }},
+         {"Draw Distance",
+          "How far around you the city is drawn in full detail; past that the game draws simpler stand-ins. "
+          "Original is the PS4's. Far loads more of the city at once; Near less, for speed.",
+          true, [](const DisplaySettings&) { return names(host::kDrawDistanceNames, host::kDrawDistances); },
+          [](const DisplaySettings& s) { return int(s.drawDistance); },
+          [](DisplaySettings& s, int i) { s.drawDistance = host::DrawDistance(std::clamp(i, 0, host::kDrawDistances - 1)); }},
          {"SSAO", "Ambient occlusion: the soft shading where things meet, such as under people's feet and in corners. Off for speed.",
           true, nullptr, [](const DisplaySettings& s) { return int(s.ssao); }, [](DisplaySettings& s, int v) { s.ssao = v; }},
          {"Anisotropic Filtering", "Keep textures sharp at a glancing angle, such as the ground ahead. Up to what your GPU supports.",

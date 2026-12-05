@@ -93,7 +93,9 @@ int main() {
     // SSAO and Shadow Quality: on and Original (the game's own) unless the file says otherwise.
     CHECK_EQ(readText(ini, "").ssao, true);
     CHECK_EQ(readText(ini, "").shadowQuality, host::ShadowQuality::Original);
+    CHECK_EQ(readText(ini, "").drawDistance, host::DrawDistance::Original);
     s = host::DisplaySettings{};
+    s.drawDistance = host::DrawDistance::Far;
     s.ssao = false;
     s.shadowQuality = host::ShadowQuality::High;
     CHECK_EQ(host::writeSettings(ini.string(), s), true);
@@ -101,6 +103,7 @@ int main() {
     host::readSettings(ini.string(), t);
     CHECK_EQ(t.ssao, false);
     CHECK_EQ(t.shadowQuality, host::ShadowQuality::High);
+    CHECK_EQ(t.drawDistance, host::DrawDistance::Far);
 
     fs::remove(ini);
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

@@ -57,6 +57,12 @@ constexpr int kShadowQualities = 3;
 constexpr const char* kShadowQualityNames[kShadowQualities] = {"Low", "Original", "High"};
 constexpr int kShadowMapSizes[kShadowQualities] = {512, 1024, 2048};
 
+// Draw Distance: how far around the player the game streams in its full-detail map areas
+// (graphics_quality.h); past them it draws its low-detail stand-ins. Original is the PS4's.
+enum class DrawDistance { Near, Original, Far };
+constexpr int kDrawDistances = 3;
+constexpr const char* kDrawDistanceNames[kDrawDistances] = {"Near", "Original", "Far"};
+
 struct DisplaySettings {
     WindowMode window = WindowMode::Windowed;
     // The game's 3D resolution; 0 keeps the game's own (1600x896, as on a base PS4).
@@ -74,6 +80,7 @@ struct DisplaySettings {
     // The game's screen-space ambient occlusion (graphics_quality.h). Off draws no occlusion.
     bool ssao = true;
     ShadowQuality shadowQuality = ShadowQuality::Original;
+    DrawDistance drawDistance = DrawDistance::Original;
     // Present each frame at the monitor's refresh (no tearing). Off shows it as soon as it is
     // ready; the frame rate cap still paces the game.
     bool vsync = true;

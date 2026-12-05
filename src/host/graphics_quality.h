@@ -15,6 +15,13 @@ class Module;
 // hold the expected table (another game version), which leaves it as it is.
 bool patchShadowMaps(Module& eboot, int size);
 
+// Draw Distance (common/settings_file.h DrawDistance: 0 Near, 1 Original, 2 Far). A stage's map
+// file (*.ari) lists, for each area, the other areas in up to five rings by distance. The game
+// streams in full detail the areas of rings 0-2 around the one the player is in (0xa4c230:
+// `cmp $2` on the ring 0xa4ce20 returns) and leaves the rest to the stage's low-detail models.
+// Near keeps rings 0-1, Far takes all of them. Returns false on an unexpected eboot.
+bool patchDrawDistance(Module& eboot, int choice);
+
 // SSAO off: the host file to open for `path` (a game file). For the shader archive that holds
 // the SSAO term (data/shader/sh_devil_ps4.par, fx_ssao_test*.fxo) it is a copy in
 // lpn-data/graphics whose SSAO term programs write "no occlusion" (1.0) instead, so the game's
