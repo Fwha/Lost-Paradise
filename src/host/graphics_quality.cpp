@@ -138,7 +138,7 @@ namespace {
 
 constexpr uint8_t kProgramStart[4] = {0xff, 0x03, 0xeb, 0xbe}; // s_mov_b32 vcc_hi, <literal>
 
-// Rewrites the pixel shader programs of one fx_ssao_test*.fxo entry to export 1.0 (no
+// Rewrites the pixel shader programs of one SSAO entry (ssaoEntry) to export 1.0 (no
 // occlusion) in every channel, in the format of their own export. Returns how many it changed.
 int whiteOut(std::vector<uint8_t>& d) {
     int changed = 0;
@@ -192,7 +192,14 @@ bool endsWith(const std::string& s, const char* tail) {
 }
 
 // Bump when whiteOut changes, so older copies are made again.
-constexpr int kVersion = 1;
+constexpr int kVersion = 2;
+
+// The SSAO term's programs, and the passes that only carry it on (blurred, upsampled, blended
+// with the frames before): all export "no occlusion" with SSAO off, so they cost next to nothing.
+bool ssaoEntry(const std::string& name) {
+    return name.rfind("fx_ssao_test", 0) == 0 || name == "ps_ssao_blur.pso" || name == "ps_ssao_upsampling.pso" ||
+           name == "fx_ssao_temporal_filter.fxo";
+}
 
 } // namespace
 
@@ -228,7 +235,7 @@ std::string graphicsFile(const std::string& path) {
     int programs = 0;
     for (size_t k = 0; k < ar->files().size(); ++k) {
         const formats::ParFile& f = ar->files()[k];
-        if (f.name.rfind("fx_ssao_test", 0) != 0) continue;
+        if (!ssaoEntry(f.name)) continue;
         std::vector<uint8_t> data;
         if (!ar->read(f, data, &err)) continue;
         if (const int n = whiteOut(data)) programs += n, changed.emplace_back(k, std::move(data));

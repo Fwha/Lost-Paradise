@@ -36,9 +36,9 @@ bool patchCrowdLod(Module& eboot, double scale);
 
 // SSAO off: the host file to open for `path` (a game file). For the shader archive that holds
 // the SSAO term (data/shader/sh_devil_ps4.par, fx_ssao_test*.fxo) it is a copy in
-// lpn-data/graphics whose SSAO term programs write "no occlusion" (1.0) instead, so the game's
-// own blur and upsampling pass on a white term and its materials draw unshaded by it. Every
-// other path, and SSAO on, is path itself.
+// lpn-data/graphics whose SSAO term programs, and its blur, upsampling and temporal filter, write
+// "no occlusion" (1.0) instead: those passes then fetch nothing, and the materials draw unshaded
+// by the term. Every other path, and SSAO on, is path itself.
 std::string graphicsFile(const std::string& path);
 
 } // namespace host
