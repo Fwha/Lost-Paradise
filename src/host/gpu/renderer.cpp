@@ -340,7 +340,9 @@ struct Overlays {
 class PageCache {
 public:
     explicit PageCache(Overlays& o) : overlays_(o) {}
+    uint64_t reads = 0, readBytes = 0, pagesCopied = 0; // LPN_PROFILE: the analysis parts line
     bool read(uint64_t addr, void* dst, size_t size) {
+        ++reads, readBytes += size;
         if (native::feedAddress(addr)) return native::feedRead(addr, dst, size); // LPN_ENGINE_FEED's tables
         if (!readPages(addr, dst, size)) return false;
         // Overlays are few but live across many draws: their ranges are checked without the
@@ -421,6 +423,7 @@ private:
             }
             if (!readGuest(page, data->data(), kPage)) spare_.push_back(std::move(data));
             it = pages_.emplace(page, std::move(data)).first;
+            ++pagesCopied;
         }
         s.page = page;
         return s.data = it->second ? it->second->data() : nullptr;
@@ -1561,6 +1564,20 @@ public:
                                          "exclusive hold %.3f ms; work %.1f calls %.3f ms (inclusive) per frame\n",
                                  profile::seconds(), kCacheNames[i], p.cacheMiss[i] / n, p.nativeMiss[i] / n,
                                  p.exclusiveCauseNs[i] / 1e6 / n, p.cacheWork[i] / n, p.cacheWorkNs[i] / 1e6 / n);
+        }
+        {
+            uint64_t parts[4] = {}, replays = 0, reads = 0, bytes = 0, pages = 0;
+            for (auto& c : actx_) {
+                for (int i = 0; i < 4; ++i) parts[i] += std::exchange(c->partNs[i], 0);
+                replays += std::exchange(c->replays, 0);
+                reads += std::exchange(c->pages.reads, 0);
+                bytes += std::exchange(c->pages.readBytes, 0);
+                pages += std::exchange(c->pages.pagesCopied, 0);
+            }
+            std::fprintf(stderr, "[prof] t=%.1f analysis parts: %.0f replays, lookup %.2f ms, code check %.2f ms, replay %.2f ms, adopt %.2f ms; "
+                                 "%.0f reads (%.1f KB), %.0f pages copied per frame\n",
+                         profile::seconds(), replays / n, parts[0] / 1e6 / n, parts[1] / 1e6 / n, parts[2] / 1e6 / n, parts[3] / 1e6 / n,
+                         reads / n, bytes / 1024.0 / n, pages / n);
         }
         if (R().prof_.native[0] || R().prof_.native[1])
             std::fprintf(stderr, "[prof] t=%.1f native draws %.0f (%.0f declined, %.0f started over): building %.2f ms, recording %.2f ms, in all %.2f ms (summed) per frame\n",
@@ -8192,6 +8209,9 @@ void main() {
         LastLaunch last[3]; // per stage
         bool memoHit = false; // the last analyzed() call repeated the launch before it
         uint64_t draws = 0;
+        // LPN_PROFILE: analyzedUncached's parts (ns): the variants lookup, the code check, the
+        // replays, adopting a replay; and the replays run.
+        uint64_t partNs[4] = {}, replays = 0;
         struct {
             uint64_t draw = 0;
             ShaderModule *vsm = nullptr, *psm = nullptr;
@@ -8397,19 +8417,36 @@ void main() {
                !std::memcmp(a.localSize, b.localSize, sizeof(a.localSize));
     }
     CachedProgram* analyzedUncached(AnalysisCtx& c, const gcn::LaunchState& l, uint32_t bindingBase) {
+        const bool timed = c.prof.on;
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point t0;
+        auto lap = [&](int part) {
+            if (!timed) return;
+            const Clock::time_point t = Clock::now();
+            c.partNs[part] += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t - t0).count());
+            t0 = t;
+        };
+        if (timed) t0 = Clock::now();
         auto& walks = c.programs[launchKey(l, bindingBase)].walks;
+        lap(0);
         gcn::Program& r = c.replayScratch;
         for (size_t i = 0; i < walks.size(); ++i) {
-            if (!codeUnchanged(c, *walks[i].shapes.front())) {
+            const bool same = codeUnchanged(c, *walks[i].shapes.front());
+            lap(1);
+            if (!same) {
                 c.programCount -= walks[i].shapes.size();
                 walks.erase(walks.begin() + ptrdiff_t(i--));
                 continue;
             }
-            if (!gcn::replay(walks[i].shapes.front()->prog, l, c.read, r)) continue;
+            ++c.replays;
+            const bool replayed = gcn::replay(walks[i].shapes.front()->prog, l, c.read, r);
+            lap(2);
+            if (!replayed) continue;
             if (i) std::rotate(walks.begin(), walks.begin() + ptrdiff_t(i), walks.begin() + ptrdiff_t(i) + 1);
             auto& shapes = walks.front().shapes;
             for (size_t j = 0; j < shapes.size(); ++j)
                 if (gcn::adopt(shapes[j]->prog, r)) {
+                    lap(3);
                     ++c.prof.analysisHits;
                     if (j) std::rotate(shapes.begin(), shapes.begin() + ptrdiff_t(j), shapes.begin() + ptrdiff_t(j) + 1);
                     return shapes.front().get();
