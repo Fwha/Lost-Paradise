@@ -124,7 +124,7 @@ struct Rows {
     std::vector<Row> rows;
 };
 
-// Greys out each row whose `needs` row is at its first choice (Off).
+// Greys out each row whose `needs` row is at its first choice (Off), or with needsOff at another.
 void updateEnabled(const Rows& rs) {
     const Gtk& g = *rs.g;
     for (const Row& r : rs.rows) {
@@ -134,6 +134,7 @@ void updateEnabled(const Rows& rs) {
             if (o.tab == r.tab && !std::strcmp(o.option->label, r.option->needs))
                 on = o.option->checkbox() ? g.gtk_toggle_button_get_active(o.control) != 0
                                           : g.gtk_combo_box_get_active(o.control) > 0;
+        if (r.option->needsOff) on = !on;
         if (r.label) g.gtk_widget_set_sensitive(r.label, on);
         g.gtk_widget_set_sensitive(r.control, on);
     }

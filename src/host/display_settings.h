@@ -23,7 +23,10 @@ void saveDisplaySettings();
 // upscaler below Native, common/settings_file.h) the game draws its scene that much smaller and
 // still outputs the picture's size (1920x1080 for the game's own): the renderer's upscaler then
 // turns the small scene into the output size (gpu/upscale.h).
-bool patchRenderResolution(Module& eboot, uint32_t width, uint32_t height, double upscale = 1.0);
+// gameScale (Render Scale, without an upscaler; renderScaleRatio) draws the scene that much smaller
+// (above 1) or bigger (below 1) than the picture, and the game's own final pass scales it to the
+// output, as it does from 1600x896 to 1920x1080 on a base PS4.
+bool patchRenderResolution(Module& eboot, uint32_t width, uint32_t height, double upscale = 1.0, double gameScale = 1.0);
 // With a picture that is not 16:9 (renderSize with an Aspect Ratio), it also outputs at that size
 // and builds its 3D projections for that shape instead of 16:9.
 // The resolution the running game was started with (0x0: the game's own).

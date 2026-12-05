@@ -205,7 +205,9 @@ int main(int argc, char** argv) {
         // An upscaler below Native draws the scene smaller (one this build has).
         const host::DisplaySettings& ds = host::displaySettings();
         const double upscale = host::render::upscale::builtIn(ds.upscaler) ? host::upscaleRatio(ds) : 1.0;
-        host::patchRenderResolution(*modules[0], w, h, upscale);
+        // Render Scale: only without an upscaler (one this build has), which sets the scene's size itself.
+        const double gameScale = upscale > 1.0 || host::render::upscale::builtIn(ds.upscaler) ? 1.0 : 100.0 / ds.renderScale;
+        host::patchRenderResolution(*modules[0], w, h, upscale, gameScale);
     }
     host::patchDrawSites(*modules[0]);
     host::native::installEngineCapture(*modules[0]);

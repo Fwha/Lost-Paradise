@@ -71,6 +71,25 @@ int main() {
     CHECK_EQ(w, 1920u);
     CHECK_EQ(h, 1080u);
 
+    // Render Scale: 50% of the PS4's 1600x896, 150% of 1080p, and 200% of 1440p kept to 4K.
+    host::upscaledSceneSize(1600, 896, 100.0 / 50, &w, &h);
+    CHECK_EQ(w, 800u);
+    CHECK_EQ(h, 448u);
+    host::upscaledSceneSize(1920, 1080, 100.0 / 150, &w, &h);
+    CHECK_EQ(w, 2880u);
+    CHECK_EQ(h, 1624u);
+    host::upscaledSceneSize(2560, 1440, 100.0 / 200, &w, &h);
+    CHECK_EQ(w, 3840u);
+    CHECK_EQ(h, 2160u);
+    // Its round trip, and a value the list does not hold kept at the default.
+    s = host::DisplaySettings{};
+    s.renderScale = 75;
+    CHECK_EQ(host::writeSettings(ini.string(), s), true);
+    t = host::DisplaySettings{};
+    host::readSettings(ini.string(), t);
+    CHECK_EQ(t.renderScale, 75);
+    CHECK_EQ(readText(ini, "render_scale = 33\n").renderScale, 100);
+
     fs::remove(ini);
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;
