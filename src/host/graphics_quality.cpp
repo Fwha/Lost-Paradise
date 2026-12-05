@@ -21,34 +21,34 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// The render target table (0x23a3200, 194 entries of 0x60 bytes): each entry starts with its
-// size, height << 16 | width (bit 31 set: a share of the screen instead), with its name 0x20
-// bytes in. The shadow maps are entries 102-109.
-constexpr uint32_t kShadowEntries = 0x23a5820;
-constexpr uint32_t kEntrySize = 0x60;
-constexpr int kShadowMaps = 8;
-constexpr uint32_t kGameShadowSize = 0x04000400; // 1024x1024
+// The render target table (0x23a31e0, entries of 0x60 bytes, the name 0x20 bytes in) is filled in
+// at boot by 0x98cd60, one `movw $imm16, disp32(%rbx)` per width and height. The shadow maps are
+// entries 102-117: eRT_INDEX_DEPTH_1024x1024_0S..7S and their colour maps
+// eRT_INDEX_COLOR_1024x1024_0S..7S, set at 0x98d48c-0x98d5a3 (9 bytes an instruction, width then
+// height, the immediate 7 bytes in).
+constexpr uint32_t kShadowSizeCode = 0x98d48c;
+constexpr int kShadowStores = 32;
+constexpr uint32_t kFirstShadowEntry = 102;
 
 } // namespace
 
 bool patchShadowMaps(Module& eboot, int size) {
     if (size == 1024 || size <= 0) return true;
-    uint8_t* base = eboot.base();
-    if (eboot.size() < kShadowEntries + kShadowMaps * kEntrySize) return false;
-    for (int i = 0; i < kShadowMaps; ++i) {
-        uint8_t* e = base + kShadowEntries + i * kEntrySize;
-        char name[40];
-        std::snprintf(name, sizeof name, "eRT_INDEX_DEPTH_1024x1024_%dS", i);
-        uint32_t was;
-        std::memcpy(&was, e, 4);
-        if (was != kGameShadowSize || std::memcmp(e + 0x20, name, std::strlen(name) + 1) != 0) {
-            std::fprintf(stderr, "[graphics] unexpected render target table at 0x%x: shadow maps left at 1024\n",
-                         kShadowEntries + i * kEntrySize);
+    uint8_t* text = eboot.base();
+    for (int i = 0; i < kShadowStores; ++i) {
+        const uint8_t* p = text + kShadowSizeCode + i * 9;
+        const uint32_t disp = (kFirstShadowEntry + i / 2) * 0x60 + (i % 2) * 2;
+        uint32_t d;
+        std::memcpy(&d, p + 3, 4);
+        if (p[0] != 0x66 || p[1] != 0xC7 || p[2] != 0x83 || d != disp || p[7] != 0x00 || p[8] != 0x04) {
+            std::fprintf(stderr, "[graphics] unexpected eboot code at 0x%x: shadow maps left at 1024\n", kShadowSizeCode + i * 9);
             return false;
         }
     }
-    const uint32_t now = uint32_t(size) << 16 | uint32_t(size);
-    for (int i = 0; i < kShadowMaps; ++i) std::memcpy(base + kShadowEntries + i * kEntrySize, &now, 4);
+    for (int i = 0; i < kShadowStores; ++i) {
+        uint8_t* p = text + kShadowSizeCode + i * 9;
+        p[7] = uint8_t(size), p[8] = uint8_t(size >> 8);
+    }
     std::fprintf(stderr, "[graphics] shadow maps %dx%d (the game's: 1024x1024)\n", size, size);
     return true;
 }
