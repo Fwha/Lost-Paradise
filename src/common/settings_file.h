@@ -50,6 +50,13 @@ constexpr int kRenderScaleChoices[] = {50, 60, 70, 75, 80, 90, 100, 125, 150, 17
 constexpr int kRenderScaleCount = int(sizeof kRenderScaleChoices / sizeof kRenderScaleChoices[0]);
 constexpr int kRenderScaleDefault = 100;
 
+// Shadow Quality: the size of the game's shadow maps (graphics_quality.h). Original is the PS4's
+// 1024x1024; Low halves it, High doubles it.
+enum class ShadowQuality { Low, Original, High };
+constexpr int kShadowQualities = 3;
+constexpr const char* kShadowQualityNames[kShadowQualities] = {"Low", "Original", "High"};
+constexpr int kShadowMapSizes[kShadowQualities] = {512, 1024, 2048};
+
 struct DisplaySettings {
     WindowMode window = WindowMode::Windowed;
     // The game's 3D resolution; 0 keeps the game's own (1600x896, as on a base PS4).
@@ -64,6 +71,9 @@ struct DisplaySettings {
     AspectRatio aspect = AspectRatio::Wide16x9;
     int anisotropy = 0; // one of kAnisoChoices
     int renderScale = kRenderScaleDefault; // percent, one of kRenderScaleChoices
+    // The game's screen-space ambient occlusion (graphics_quality.h). Off draws no occlusion.
+    bool ssao = true;
+    ShadowQuality shadowQuality = ShadowQuality::Original;
     // Present each frame at the monitor's refresh (no tearing). Off shows it as soon as it is
     // ready; the frame rate cap still paces the game.
     bool vsync = true;

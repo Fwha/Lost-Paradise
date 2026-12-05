@@ -3,6 +3,7 @@
 // The eboot and the game's bundled libc/Fios2 modules are mapped into this process and
 // linked against each other; everything they import from the PS4 system libraries is
 // bound to our C++ implementations, or to a logging stub until one exists.
+#include "host/graphics_quality.h"
 #include "host/guest_abi.h"
 #include "common/game_dir.h"
 #include "common/mods.h"
@@ -209,6 +210,7 @@ int main(int argc, char** argv) {
         const double gameScale = upscale > 1.0 || host::render::upscale::builtIn(ds.upscaler) ? 1.0 : 100.0 / ds.renderScale;
         host::patchRenderResolution(*modules[0], w, h, upscale, gameScale);
     }
+    host::patchShadowMaps(*modules[0], host::kShadowMapSizes[int(host::displaySettings().shadowQuality)]);
     host::patchDrawSites(*modules[0]);
     host::native::installEngineCapture(*modules[0]);
 

@@ -1,0 +1,179 @@
+#include "host/graphics_quality.h"
+
+#include "formats/par.h"
+#include "gcn/decoder.h"
+#include "host/display_settings.h"
+#include "host/kernel.h"
+#include "host/module.h"
+
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <vector>
+
+namespace host {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+// The render target table (0x23a3200, 194 entries of 0x60 bytes): each entry starts with its
+// size, height << 16 | width (bit 31 set: a share of the screen instead), with its name 0x20
+// bytes in. The shadow maps are entries 102-109.
+constexpr uint32_t kShadowEntries = 0x23a5820;
+constexpr uint32_t kEntrySize = 0x60;
+constexpr int kShadowMaps = 8;
+constexpr uint32_t kGameShadowSize = 0x04000400; // 1024x1024
+
+} // namespace
+
+bool patchShadowMaps(Module& eboot, int size) {
+    if (size == 1024 || size <= 0) return true;
+    uint8_t* base = eboot.base();
+    if (eboot.size() < kShadowEntries + kShadowMaps * kEntrySize) return false;
+    for (int i = 0; i < kShadowMaps; ++i) {
+        uint8_t* e = base + kShadowEntries + i * kEntrySize;
+        char name[40];
+        std::snprintf(name, sizeof name, "eRT_INDEX_DEPTH_1024x1024_%dS", i);
+        uint32_t was;
+        std::memcpy(&was, e, 4);
+        if (was != kGameShadowSize || std::memcmp(e + 0x20, name, std::strlen(name) + 1) != 0) {
+            std::fprintf(stderr, "[graphics] unexpected render target table at 0x%x: shadow maps left at 1024\n",
+                         kShadowEntries + i * kEntrySize);
+            return false;
+        }
+    }
+    const uint32_t now = uint32_t(size) << 16 | uint32_t(size);
+    for (int i = 0; i < kShadowMaps; ++i) std::memcpy(base + kShadowEntries + i * kEntrySize, &now, 4);
+    std::fprintf(stderr, "[graphics] shadow maps %dx%d (the game's: 1024x1024)\n", size, size);
+    return true;
+}
+
+namespace {
+
+constexpr uint8_t kProgramStart[4] = {0xff, 0x03, 0xeb, 0xbe}; // s_mov_b32 vcc_hi, <literal>
+
+// Rewrites the pixel shader programs of one fx_ssao_test*.fxo entry to export 1.0 (no
+// occlusion) in every channel, in the format of their own export. Returns how many it changed.
+int whiteOut(std::vector<uint8_t>& d) {
+    int changed = 0;
+    for (size_t o = 0; o + 16 <= d.size(); o += 4) {
+        if (std::memcmp(&d[o], kProgramStart, 4) != 0) continue;
+        const size_t avail = (d.size() - o) / 4;
+        std::vector<uint32_t> code(avail);
+        std::memcpy(code.data(), &d[o], avail * 4);
+        // The program's colour exports (mrt0-7) up to its s_endpgm, and where that ends.
+        size_t pc = 0, end = 0;
+        std::vector<gcn::Instruction> exports;
+        while (pc < avail) {
+            const gcn::Instruction in = gcn::decode(&code[pc], avail - pc);
+            if (in.format == gcn::Format::Unknown) break;
+            if (in.format == gcn::Format::EXP && ((in.words[0] >> 4) & 0x3F) < 8) exports.push_back(in);
+            pc += in.size / 4;
+            if (gcn::isEndProgram(in)) {
+                end = pc;
+                break;
+            }
+        }
+        if (exports.empty() || !end) continue; // a vertex shader
+        // One colour target, exported the same way everywhere.
+        bool same = true;
+        for (const gcn::Instruction& e : exports) same = same && e.words[0] == exports[0].words[0];
+        const uint32_t exp0 = exports[0].words[0];
+        if (!same || ((exp0 >> 4) & 0x3F) != 0 || end < 7) continue;
+        const bool compressed = (exp0 >> 10) & 1;
+        // s_mov_b32 vcc_hi, <literal> stays; then
+        //   v_mov_b32 v0, 1.0 (or the literal 0x3c003c00, two halves of 1.0, for a packed export)
+        //   exp mrt0 v0 v0 v0 v0 (its own target mask, compr, done and vm bits)
+        //   s_endpgm
+        std::vector<uint32_t> now = {code[0], code[1]};
+        if (compressed) now.insert(now.end(), {0x7E0002FFu, 0x3C003C00u});
+        else now.push_back(0x7E0002F2u);
+        now.insert(now.end(), {exp0, 0u, 0xBF810000u});
+        if (now.size() > end) continue;
+        std::memcpy(&d[o], now.data(), now.size() * 4);
+        ++changed;
+        o += end * 4 - 4;
+    }
+    return changed;
+}
+
+bool endsWith(const std::string& s, const char* tail) {
+    const size_t n = std::strlen(tail);
+    if (s.size() < n) return false;
+    for (size_t i = 0; i < n; ++i)
+        if (std::tolower(static_cast<unsigned char>(s[s.size() - n + i])) != tail[i]) return false;
+    return true;
+}
+
+// Bump when whiteOut changes, so older copies are made again.
+constexpr int kVersion = 1;
+
+} // namespace
+
+std::string graphicsFile(const std::string& path) {
+    if (!endsWith(path, "data/shader/sh_devil_ps4.par")) return path;
+    // Decided once, at boot, like the rest of the game's shader setup.
+    static const bool ssao = displaySettings().ssao;
+    if (ssao) return path;
+    static std::mutex m;
+    std::lock_guard lock(m);
+    static std::string done, result;
+    if (done == path) return result;
+    done = path, result = path;
+
+    std::error_code ec;
+    const fs::path dir = fs::path(process().dataDir) / "graphics";
+    char name[64];
+    std::snprintf(name, sizeof name, "no-ssao-v%d-%016llx.par", kVersion,
+                  (unsigned long long)std::hash<std::string>{}(path));
+    const fs::path copy = dir / name;
+    const auto srcTime = fs::last_write_time(path, ec);
+    if (!ec && fs::exists(copy, ec) && fs::last_write_time(copy, ec) >= srcTime && !ec) return result = copy.string();
+
+    std::ifstream in(path, std::ios::binary);
+    const std::vector<uint8_t> par(std::istreambuf_iterator<char>(in), {});
+    std::string err;
+    auto ar = formats::ParArchive::parse(par, &err);
+    if (!ar) {
+        std::fprintf(stderr, "[graphics] cannot read %s: %s (SSAO stays on)\n", path.c_str(), err.c_str());
+        return result;
+    }
+    std::vector<std::pair<size_t, std::vector<uint8_t>>> changed;
+    int programs = 0;
+    for (size_t k = 0; k < ar->files().size(); ++k) {
+        const formats::ParFile& f = ar->files()[k];
+        if (f.name.rfind("fx_ssao_test", 0) != 0) continue;
+        std::vector<uint8_t> data;
+        if (!ar->read(f, data, &err)) continue;
+        if (const int n = whiteOut(data)) programs += n, changed.emplace_back(k, std::move(data));
+    }
+    if (changed.empty()) {
+        std::fprintf(stderr, "[graphics] no SSAO programs found in %s (SSAO stays on)\n", path.c_str());
+        return result;
+    }
+    const std::vector<uint8_t> out = formats::replaceParFiles(par, changed);
+    fs::create_directories(dir, ec);
+    const fs::path tmp = copy.string() + ".tmp";
+    {
+        std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
+        o.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+        if (!o) {
+            std::fprintf(stderr, "[graphics] cannot write %s (SSAO stays on)\n", tmp.string().c_str());
+            return result;
+        }
+    }
+    fs::rename(tmp, copy, ec);
+    if (ec) {
+        std::fprintf(stderr, "[graphics] cannot write %s: %s (SSAO stays on)\n", copy.string().c_str(), ec.message().c_str());
+        return result;
+    }
+    std::fprintf(stderr, "[graphics] SSAO off: %d programs in %zu entries of %s\n", programs, changed.size(), path.c_str());
+    return result = copy.string();
+}
+
+} // namespace host
