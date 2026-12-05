@@ -22,6 +22,7 @@ const char* const kShadowKeys[kShadowQualities] = {"low", "original", "high"};
 const char* const kDrawDistanceKeys[kDrawDistances] = {"near", "original", "far"};
 const char* const kGeometryKeys[kGeometryQualities] = {"low", "medium", "original"};
 const char* const kLodScaleKeys[kLodScaleChoices] = {"0.5", "1", "2", "4"};
+const char* const kSpeakerKeys[kSpeakerChoices] = {"stereo", "surround"};
 
 } // namespace
 
@@ -130,6 +131,13 @@ void readSettings(const std::string& path, DisplaySettings& s) {
             s.uncapCutscenes = !std::strcmp(value, "on");
         } else if (!std::strcmp(key, "vsync")) {
             s.vsync = std::strcmp(value, "off") != 0;
+        } else if (!std::strcmp(key, "volume")) {
+            const int v = std::atoi(value);
+            for (int c : kVolumeChoices)
+                if (v == c) s.volume = c;
+        } else if (!std::strcmp(key, "speakers")) {
+            for (int i = 0; i < kSpeakerChoices; ++i)
+                if (!std::strcmp(value, kSpeakerKeys[i])) s.speakers = Speakers(i);
         } else if (!std::strcmp(key, "aspect")) {
             for (int i = 0; i < kAspectChoices; ++i)
                 if (!std::strcmp(value, kAspectKeys[i])) s.aspect = AspectRatio(i);
@@ -164,6 +172,8 @@ bool writeSettings(const std::string& path, const DisplaySettings& s) {
     std::fprintf(f, "uncap_cutscenes = %s\n", s.uncapCutscenes ? "on" : "off");
     std::fprintf(f, "precompile_shaders = %s\n", s.precompileShaders ? "on" : "off");
     std::fprintf(f, "renderer = %s\n", s.nativeRenderer ? "native" : "translated");
+    std::fprintf(f, "volume = %d\n", s.volume);
+    std::fprintf(f, "speakers = %s\n", kSpeakerKeys[int(s.speakers)]);
     return std::fclose(f) == 0;
 }
 
