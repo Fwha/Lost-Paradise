@@ -4732,14 +4732,45 @@ private:
         if (R().lockShared_) {
             auto it = textures_.find(key);
             // A memo collision (or a second sampler for this texture) is not a freshness
-            // miss. Only reuse a check already completed this frame; first-touch hashing,
-            // async-result consumption and uploads still require exclusive ownership.
-            // m_ keeps the entry alive; lastUse is the only shared write, via atomic_ref.
-            if (it == textures_.end() || !it->second.img.image || it->second.checkedFrame != frame_)
-                return sharedMiss(kCacheImage), nullptr;
-            touch(it->second.lastUse);
-            R().lastTexture_ = &it->second;
-            return &it->second;
+            // miss. A check already completed this frame is reused; the cheap per-frame check
+            // of a long unchanged texture (below: a use count and maybe a fingerprint) is done
+            // here too, by whichever recorder thread claims it first (checkedFrame set to
+            // kChecking, as cpuWritten does). Its first use each frame otherwise restarted the
+            // draw exclusively, ~85 a frame in crowds, each one draining every shared holder.
+            // First-touch hashing, async results, full hashes and uploads still go exclusive.
+            // m_ keeps the entry alive; checkedFrame and lastUse are written via atomic_ref,
+            // uses only by the claimant.
+            if (it == textures_.end() || !it->second.img.image) return sharedMiss(kCacheImage), nullptr;
+            GuestTexture& tex = it->second;
+            std::atomic_ref<uint64_t> checked(tex.checkedFrame);
+            constexpr uint64_t kChecking = ~0ull - 1;
+            for (;;) {
+                uint64_t seen = checked.load(std::memory_order_acquire);
+                if (seen == frame_) break;
+                if (seen == kChecking) {
+                    checked.wait(kChecking, std::memory_order_acquire);
+                    continue;
+                }
+                // The exclusive path's cheap case only: no hash result or sweep change waiting,
+                // not idle, unchanged for 60 frames, and not this use's turn for a full hash.
+                const bool idle = !tex.settled && frame_ - seen > 2;
+                const uint32_t next = tex.uses + 1;
+                if (fullTexChecks_ || tex.sweptChanged || (tex.check && tex.check->state.load(std::memory_order_acquire) == 2) ||
+                    idle || frame_ - tex.changedFrame < 60 || (next + tex.phase) % 8 == 0)
+                    return sharedMiss(kCacheImage), nullptr;
+                if (!checked.compare_exchange_weak(seen, kChecking, std::memory_order_acq_rel)) continue;
+                tex.uses = next;
+                bool ok = true;
+                if (!(frame_ - tex.changedFrame >= 600 && (next + tex.phase) % 2 != 0))
+                    ok = sampleHash(t.base(), size_t(ew) * eh * bpe * slices) == tex.sample;
+                checked.store(ok ? frame_ : seen, std::memory_order_release);
+                checked.notify_all();
+                if (!ok) return sharedMiss(kCacheImage), nullptr; // changed: the exclusive path uploads it
+                break;
+            }
+            touch(tex.lastUse);
+            R().lastTexture_ = &tex;
+            return &tex;
         }
         GuestTexture& tex = textures_[key];
         tex.lastUse = frame_;
