@@ -969,10 +969,13 @@ std::shared_ptr<const ReplayPlan> makePlan(const std::vector<Program::TraceStep>
     return plan;
 }
 
-int fastReplayMode() { // 0 off, 1 on, 2 check
+int fastReplayMode() { // 0 off, 1 on (the default), 2 check
+    // On by default since 2026-12-04: the analysis workers' replays (48 ms of CPU a frame in
+    // crowds) share the cores with the recorder threads. LPN_FAST_REPLAY=0: every step replayed.
     static const int mode = [] {
         const char* e = std::getenv("LPN_FAST_REPLAY");
-        if (!e || !*e || *e == '0') return 0;
+        if (!e || !*e) return 1;
+        if (*e == '0') return 0;
         return std::strcmp(e, "check") == 0 ? 2 : 1;
     }();
     return mode;

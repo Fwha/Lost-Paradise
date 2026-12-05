@@ -384,15 +384,12 @@ void avoidRecorderCore() {
 void nameThread(const char* name) {
     pthread_setname_np(pthread_self(), name);
 #ifndef _WIN32
-    // Hashing and analysing ahead yield to the recorder threads on a shared CPU: the analysis
-    // workers prepare the next frame and the hashers check textures over several frames, while
-    // the recorder threads hold up the frame on screen.
-    // (lpn-texhash is not one of them: the recorder waits for its hashes.)
+    // The hashers yield to the recorder threads on a shared CPU: they check textures over
+    // several frames, while the recorder threads hold up the frame on screen. (Not lpn-texhash:
+    // the recorder waits for its hashes. Not the analysis workers either: at nice 4 the recorder
+    // waited ~1.6 ms a frame for them.)
     const bool hasher = !std::strcmp(name, "lpn-texcheck") || !std::strcmp(name, "lpn-sweep");
-    if (!getenv("LPN_NO_PIN")) {
-        if (hasher) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 10);
-        else if (!std::strcmp(name, "lpn-analyze-w")) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 4);
-    }
+    if (hasher && !getenv("LPN_NO_PIN")) setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 10);
     if (!cores().on) return;
     const Cores& c = cores();
     if (!std::strcmp(name, "lpn-record")) sched_setaffinity(0, sizeof(cpu_set_t), &c.recorder);
