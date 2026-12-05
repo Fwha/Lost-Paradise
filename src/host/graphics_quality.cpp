@@ -117,6 +117,23 @@ bool patchCrowdSize(Module& eboot, int size) {
     return true;
 }
 
+bool patchCrowdLod(Module& eboot, double scale) {
+    if (scale == 1.0 || scale <= 0) return true;
+    constexpr uint32_t kAt = 0x2008580;
+    const float was[8] = {225, 225, 225, 225, 2500, 2500, 2500, 2500};
+    uint8_t* p = eboot.base() + kAt;
+    if (std::memcmp(p, was, sizeof was) != 0) {
+        std::fprintf(stderr, "[graphics] unexpected eboot crowd LoD distances: left as they are\n");
+        return false;
+    }
+    float now[8];
+    for (int i = 0; i < 8; ++i) now[i] = float(was[i] * scale * scale);
+    std::memcpy(p, now, sizeof now);
+    std::fprintf(stderr, "[graphics] crowd LoD: full detail to %.0f m, reduced to %.0f m (the game's: 15, 50)\n",
+                 15 * scale, 50 * scale);
+    return true;
+}
+
 namespace {
 
 constexpr uint8_t kProgramStart[4] = {0xff, 0x03, 0xeb, 0xbe}; // s_mov_b32 vcc_hi, <literal>

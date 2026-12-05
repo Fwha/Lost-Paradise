@@ -126,6 +126,13 @@ const std::vector<Tab> kTabs = {
           true, [](const DisplaySettings&) { return names(host::kGeometryQualityNames, host::kGeometryQualities); },
           [](const DisplaySettings& s) { return int(s.geometryQuality); },
           [](DisplaySettings& s, int i) { s.geometryQuality = host::GeometryQuality(std::clamp(i, 0, host::kGeometryQualities - 1)); }},
+         {"LoD Scaling",
+          "How far away passers-by keep their full detail: within 15 m (at 1x) they update every frame, out to 50 m "
+          "every third, beyond that every fifth. Higher keeps distant people moving smoothly, at some CPU cost. "
+          "The scenery's detail by distance is Draw Distance.",
+          true, [](const DisplaySettings&) { return names(host::kLodScaleNames, host::kLodScaleChoices); },
+          [](const DisplaySettings& s) { return s.lodScale; },
+          [](DisplaySettings& s, int i) { s.lodScale = std::clamp(i, 0, host::kLodScaleChoices - 1); }},
          {"SSAO", "Ambient occlusion: the soft shading where things meet, such as under people's feet and in corners. Off for speed.",
           true, nullptr, [](const DisplaySettings& s) { return int(s.ssao); }, [](DisplaySettings& s, int v) { s.ssao = v; }},
          {"Anisotropic Filtering", "Keep textures sharp at a glancing angle, such as the ground ahead. Up to what your GPU supports.",

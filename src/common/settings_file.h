@@ -70,6 +70,13 @@ constexpr int kGeometryQualities = 3;
 constexpr const char* kGeometryQualityNames[kGeometryQualities] = {"Low", "Medium", "Original"};
 constexpr int kCrowdSizes[kGeometryQualities] = {64, 128, 255};
 
+// LoD Scaling: a multiplier on the distances at which passers-by drop to less frequent updates
+// (graphics_quality.h). Scenery detail by distance is Draw Distance's.
+constexpr int kLodScaleChoices = 4;
+constexpr const char* kLodScaleNames[kLodScaleChoices] = {"0.5x", "1x (Original)", "2x", "4x"};
+constexpr double kLodScales[kLodScaleChoices] = {0.5, 1.0, 2.0, 4.0};
+constexpr int kLodScaleDefault = 1;
+
 struct DisplaySettings {
     WindowMode window = WindowMode::Windowed;
     // The game's 3D resolution; 0 keeps the game's own (1600x896, as on a base PS4).
@@ -89,6 +96,7 @@ struct DisplaySettings {
     ShadowQuality shadowQuality = ShadowQuality::Original;
     DrawDistance drawDistance = DrawDistance::Original;
     GeometryQuality geometryQuality = GeometryQuality::Original;
+    int lodScale = kLodScaleDefault; // index into kLodScales
     // Present each frame at the monitor's refresh (no tearing). Off shows it as soon as it is
     // ready; the frame rate cap still paces the game.
     bool vsync = true;

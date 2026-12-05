@@ -212,6 +212,7 @@ int main(int argc, char** argv) {
     }
     host::patchShadowMaps(*modules[0], host::kShadowMapSizes[int(host::displaySettings().shadowQuality)]);
     host::patchDrawDistance(*modules[0], int(host::displaySettings().drawDistance));
+    host::patchCrowdLod(*modules[0], host::kLodScales[std::clamp(host::displaySettings().lodScale, 0, host::kLodScaleChoices - 1)]);
     host::patchCrowdSize(*modules[0], host::kCrowdSizes[int(host::displaySettings().geometryQuality)]);
     host::patchDrawSites(*modules[0]);
     host::native::installEngineCapture(*modules[0]);

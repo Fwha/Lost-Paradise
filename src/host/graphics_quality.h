@@ -29,6 +29,11 @@ bool patchDrawDistance(Module& eboot, int choice);
 // unexpected eboot.
 bool patchCrowdSize(Module& eboot, int size);
 
+// LoD Scaling: passers-by update every frame within 15 m of the camera, every third frame out
+// to 50 m and every fifth beyond (0xd207d6: squared distances 225 and 2500, four lanes each at
+// 0x2008580 and 0x2008590, used nowhere else). This multiplies both distances by `scale`.
+bool patchCrowdLod(Module& eboot, double scale);
+
 // SSAO off: the host file to open for `path` (a game file). For the shader archive that holds
 // the SSAO term (data/shader/sh_devil_ps4.par, fx_ssao_test*.fxo) it is a copy in
 // lpn-data/graphics whose SSAO term programs write "no occlusion" (1.0) instead, so the game's
