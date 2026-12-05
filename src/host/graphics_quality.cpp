@@ -30,24 +30,53 @@ constexpr uint32_t kShadowSizeCode = 0x98d48c;
 constexpr int kShadowStores = 32;
 constexpr uint32_t kFirstShadowEntry = 102;
 
+// The shadow code's own idea of the map size, picked by the shadow manager's index at +0x29d0
+// (0: 1024, 1: 2048, a mode the game has but leaves off): the cascade viewport rects at
+// 0x1fd70c0 and 0x1fd70a0 (x, y, w, h per index), the size the receivers' texel step is taken
+// from at 0x1fd71e4, and the 2x2 atlas of 512x512 tiles in a 1024 map at 0x1fd7210 (character
+// maps). Index 0's entries are rewritten to the new size.
+struct ShadowTable {
+    uint32_t at;
+    int count;
+    int32_t was[16];
+};
+const ShadowTable kShadowTables[] = {
+    {0x1fd70a0, 4, {0, 0, 1024, 1024}},
+    {0x1fd70c0, 4, {0, 0, 1024, 1024}},
+    {0x1fd71e4, 2, {1024, 2048}},
+    {0x1fd7210, 16, {0, 0, 512, 512, 512, 0, 1024, 512, 0, 512, 512, 1024, 512, 512, 1024, 1024}},
+};
+
 } // namespace
 
 bool patchShadowMaps(Module& eboot, int size) {
     if (size == 1024 || size <= 0) return true;
     uint8_t* text = eboot.base();
+    bool ok = true;
     for (int i = 0; i < kShadowStores; ++i) {
         const uint8_t* p = text + kShadowSizeCode + i * 9;
         const uint32_t disp = (kFirstShadowEntry + i / 2) * 0x60 + (i % 2) * 2;
         uint32_t d;
         std::memcpy(&d, p + 3, 4);
-        if (p[0] != 0x66 || p[1] != 0xC7 || p[2] != 0x83 || d != disp || p[7] != 0x00 || p[8] != 0x04) {
-            std::fprintf(stderr, "[graphics] unexpected eboot code at 0x%x: shadow maps left at 1024\n", kShadowSizeCode + i * 9);
-            return false;
-        }
+        ok = ok && p[0] == 0x66 && p[1] == 0xC7 && p[2] == 0x83 && d == disp && p[7] == 0x00 && p[8] == 0x04;
+    }
+    for (const ShadowTable& t : kShadowTables)
+        ok = ok && std::memcmp(text + t.at, t.was, size_t(t.count) * 4) == 0;
+    if (!ok) {
+        std::fprintf(stderr, "[graphics] unexpected eboot shadow code or tables: shadow maps left at 1024\n");
+        return false;
     }
     for (int i = 0; i < kShadowStores; ++i) {
         uint8_t* p = text + kShadowSizeCode + i * 9;
         p[7] = uint8_t(size), p[8] = uint8_t(size >> 8);
+    }
+    for (const ShadowTable& t : kShadowTables) {
+        // Index 0 (the first rect, or the first size) only; the atlas is scaled whole.
+        const int n = t.at == 0x1fd7210 ? 16 : t.at == 0x1fd71e4 ? 1 : 4;
+        for (int k = 0; k < n; ++k) {
+            const int32_t v = t.was[k] * size / 1024;
+            std::memcpy(text + t.at + k * 4, &v, 4);
+        }
     }
     std::fprintf(stderr, "[graphics] shadow maps %dx%d (the game's: 1024x1024)\n", size, size);
     return true;
