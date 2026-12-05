@@ -340,9 +340,19 @@ struct Overlays {
 class PageCache {
 public:
     explicit PageCache(Overlays& o) : overlays_(o) {}
-    uint64_t reads = 0, readBytes = 0, pagesCopied = 0; // LPN_PROFILE: the analysis parts line
+    uint64_t reads = 0, readBytes = 0, pagesCopied = 0, fastReads = 0; // LPN_PROFILE: the analysis parts line
     bool read(uint64_t addr, void* dst, size_t size) {
         ++reads, readBytes += size;
+        // Most reads (~550,000 a frame in crowds, a few dozen bytes each) fall in a page read
+        // before and clear of every overlay: a copy from the slot, without the overlay scan.
+        if (const uint64_t page = addr & ~uint64_t(kPage - 1); addr + size <= page + kPage && addr < (1ull << 40)) {
+            const Slot& s = slot(page);
+            if (s.page == page && s.data && !s.overlaid && s.version == overlays_.version.load(std::memory_order_acquire)) {
+                std::memcpy(dst, s.data + (addr - page), size);
+                ++fastReads;
+                return true;
+            }
+        }
         if (native::feedAddress(addr)) return native::feedRead(addr, dst, size); // LPN_ENGINE_FEED's tables
         if (!readPages(addr, dst, size)) return false;
         // Overlays are few but live across many draws: their ranges are checked without the
@@ -362,8 +372,23 @@ public:
                 }
                 break;
             }
+        // The page's slot learns whether an overlay touches it, at the ranges' version: the next
+        // reads in it take the fast path above while that holds.
+        if (const uint64_t page = addr & ~uint64_t(kPage - 1); addr + size <= page + kPage && addr < (1ull << 40)) {
+            Slot& s = slot(page);
+            if (s.page == page && s.version != seenVersion_) {
+                s.overlaid = false;
+                for (const auto& [lo, hi] : ranges_)
+                    if (page < hi && lo < page + kPage) {
+                        s.overlaid = true;
+                        break;
+                    }
+                s.version = seenVersion_;
+            }
+        }
         return true;
     }
+    size_t overlayRanges() const { return ranges_.size(); }
     void clear() { // after every submission: the page buffers are kept for the next one
         for (auto& [page, data] : pages_)
             if (data) spare_.push_back(std::move(data));
@@ -406,6 +431,8 @@ private:
     struct Slot {
         uint64_t page = ~0ull;
         const uint8_t* data = nullptr;
+        uint64_t version = ~0ull; // the overlays' version `overlaid` was worked out at (see read)
+        bool overlaid = false;    // an overlay's range touches the page
     };
     static constexpr size_t kSlots = 256;
     Slot& slot(uint64_t page) { return slots_[(page / kPage) & (kSlots - 1)]; }
@@ -426,6 +453,7 @@ private:
             ++pagesCopied;
         }
         s.page = page;
+        s.version = ~0ull; // another page: its overlay flag is worked out again
         return s.data = it->second ? it->second->data() : nullptr;
     }
     std::unordered_map<uint64_t, std::unique_ptr<std::array<uint8_t, kPage>>> pages_; // null: unreadable
@@ -952,6 +980,7 @@ public:
             c->pages.clear();
             if (c->programCount > 20000) {
                 c->programs.clear();
+                for (auto& m : c->keyMemo) m.v = nullptr;
                 c->programCount = 0;
                 for (LastLaunch& l : c->last) l = LastLaunch{};
             }
@@ -1566,18 +1595,20 @@ public:
                                  p.exclusiveCauseNs[i] / 1e6 / n, p.cacheWork[i] / n, p.cacheWorkNs[i] / 1e6 / n);
         }
         {
-            uint64_t parts[4] = {}, replays = 0, reads = 0, bytes = 0, pages = 0;
+            uint64_t parts[4] = {}, replays = 0, reads = 0, bytes = 0, pages = 0, fast = 0, ranges = 0;
             for (auto& c : actx_) {
                 for (int i = 0; i < 4; ++i) parts[i] += std::exchange(c->partNs[i], 0);
                 replays += std::exchange(c->replays, 0);
                 reads += std::exchange(c->pages.reads, 0);
                 bytes += std::exchange(c->pages.readBytes, 0);
                 pages += std::exchange(c->pages.pagesCopied, 0);
+                fast += std::exchange(c->pages.fastReads, 0);
+                ranges = std::max<uint64_t>(ranges, c->pages.overlayRanges());
             }
             std::fprintf(stderr, "[prof] t=%.1f analysis parts: %.0f replays, lookup %.2f ms, code check %.2f ms, replay %.2f ms, adopt %.2f ms; "
-                                 "%.0f reads (%.1f KB), %.0f pages copied per frame\n",
+                                 "%.0f reads (%.1f KB, %.0f from a clear page), %.0f pages copied per frame; %llu overlays\n",
                          profile::seconds(), replays / n, parts[0] / 1e6 / n, parts[1] / 1e6 / n, parts[2] / 1e6 / n, parts[3] / 1e6 / n,
-                         reads / n, bytes / 1024.0 / n, pages / n);
+                         reads / n, bytes / 1024.0 / n, fast / n, pages / n, (unsigned long long)ranges);
         }
         if (R().prof_.native[0] || R().prof_.native[1])
             std::fprintf(stderr, "[prof] t=%.1f native draws %.0f (%.0f declined, %.0f started over): building %.2f ms, recording %.2f ms, in all %.2f ms (summed) per frame\n",
@@ -8212,6 +8243,14 @@ void main() {
         // LPN_PROFILE: analyzedUncached's parts (ns): the variants lookup, the code check, the
         // replays, adopting a replay; and the replays run.
         uint64_t partNs[4] = {}, replays = 0;
+        // Launches recently looked up in `programs`, direct-mapped by shader: building and hashing
+        // the key string was ~0.2 us a replay. Entries point into `programs` (stable until cleared).
+        struct KeyMemo {
+            gcn::LaunchState l;
+            uint32_t bindingBase = 0;
+            ProgramVariants* v = nullptr;
+        };
+        std::array<KeyMemo, 64> keyMemo{};
         struct {
             uint64_t draw = 0;
             ShaderModule *vsm = nullptr, *psm = nullptr;
@@ -8407,6 +8446,17 @@ void main() {
         last.submit = submit_;
         return last.program;
     }
+    // The fields launchKey puts in the key, compared.
+    static bool sameKey(const gcn::LaunchState& a, const gcn::LaunchState& b) {
+        if (a.stage != b.stage || a.entry != b.entry || a.rsrc1 != b.rsrc1 || a.rsrc2 != b.rsrc2 || a.glClipZ != b.glClipZ) return false;
+        if (a.stage == gcn::Stage::Pixel &&
+            (a.psInputEna != b.psInputEna || std::memcmp(a.psInputCntl, b.psInputCntl, sizeof a.psInputCntl) || a.numInterp != b.numInterp ||
+             a.colorFormat != b.colorFormat || a.colorUint != b.colorUint || a.colorSint != b.colorSint ||
+             std::memcmp(a.colorSwap, b.colorSwap, sizeof a.colorSwap) || std::memcmp(a.colorComps, b.colorComps, sizeof a.colorComps) ||
+             a.depthExport != b.depthExport))
+            return false;
+        return a.stage != gcn::Stage::Compute || !std::memcmp(a.localSize, b.localSize, sizeof a.localSize);
+    }
     static bool sameLaunch(const gcn::LaunchState& a, const gcn::LaunchState& b) {
         return a.stage == b.stage && a.entry == b.entry && !std::memcmp(a.userData, b.userData, sizeof(a.userData)) &&
                a.rsrc1 == b.rsrc1 && a.rsrc2 == b.rsrc2 && a.glClipZ == b.glClipZ && a.psInputEna == b.psInputEna &&
@@ -8427,7 +8477,13 @@ void main() {
             t0 = t;
         };
         if (timed) t0 = Clock::now();
-        auto& walks = c.programs[launchKey(l, bindingBase)].walks;
+        auto& memo = c.keyMemo[((l.entry >> 8) ^ (l.entry >> 16) ^ uint64_t(l.stage) * 7 ^ bindingBase) & (c.keyMemo.size() - 1)];
+        if (!memo.v || memo.bindingBase != bindingBase || !sameKey(memo.l, l)) {
+            memo.v = &c.programs[launchKey(l, bindingBase)];
+            memo.l = l;
+            memo.bindingBase = bindingBase;
+        }
+        auto& walks = memo.v->walks;
         lap(0);
         gcn::Program& r = c.replayScratch;
         for (size_t i = 0; i < walks.size(); ++i) {
