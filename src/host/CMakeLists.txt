@@ -155,3 +155,14 @@ if(EXISTS "${LPN_FSR_DIR}/include/ffx_vk_portable.h")
 else()
     message(STATUS "FSR-Vulkan not found: lpn-host builds without FSR (scripts/fetch-fsr.sh)")
 endif()
+
+# The build's version in the log's first line (the same one the launcher shows): the release
+# workflow passes the tag, else git describe.
+if(NOT LPN_VERSION)
+    execute_process(COMMAND git describe --tags --always --dirty WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+                    OUTPUT_VARIABLE LPN_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT LPN_VERSION)
+    set(LPN_VERSION dev)
+endif()
+target_compile_definitions(lpn-host PRIVATE LPN_VERSION="${LPN_VERSION}")

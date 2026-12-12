@@ -67,11 +67,28 @@ int32_t sceUserServiceGetEvent(int32_t* event) {
 
 // --- SystemService --------------------------------------------------------------------
 
+// One ENTITLEMENT_UPDATE event at start: the game checks its DLC (sceAppContentGetAddcontInfo
+// for EX00000000000000.., in 0x55c760) only when its per-frame system service poll (0xb40790)
+// receives that event, as a console sends it after boot. Without it the DLC stayed locked.
+constexpr int32_t kEntitlementUpdate = 0x10000003;
+std::atomic<int32_t> gPendingEvents{1};
+
 int32_t sceSystemServiceGetStatus(uint8_t* status) {
-    std::memset(status, 0, 132); // eventNum 0, not overlaid, not in background
+    std::memset(status, 0, 132); // not overlaid, not in background
+    const int32_t n = gPendingEvents.load();
+    std::memcpy(status, &n, 4); // eventNum
     return 0;
 }
-int32_t sceSystemServiceReceiveEvent(void*) { return int32_t(0x80A10003); } // NO_EVENT
+int32_t sceSystemServiceReceiveEvent(uint8_t* event) {
+    for (int32_t n = gPendingEvents.load(); n > 0;)
+        if (gPendingEvents.compare_exchange_weak(n, n - 1)) {
+            std::memset(event, 0, 0x2004); // SceSystemServiceEvent: eventType, then 8 KB of data
+            std::memcpy(event, &kEntitlementUpdate, 4);
+            std::fprintf(stderr, "[system] sent the game an entitlement update (it checks its DLC)\n");
+            return 0;
+        }
+    return int32_t(0x80A10003); // NO_EVENT
+}
 int32_t sceSystemServiceGetDisplaySafeAreaInfo(float* ratio) { return *ratio = 1.0f, 0; }
 int32_t sceSystemServiceLoadExec(const char* path, char* const*) {
     std::fprintf(stderr, "[system] game asked to restart into %s; exiting\n", path ? path : "(null)");
@@ -150,15 +167,28 @@ const std::vector<std::string>& installedDlc() {
 int32_t sceAppContentGetAddcontInfo(uint32_t, const char* label, AddcontInfo* info) {
     if (!label || !info) return int32_t(0x80D90002); // PARAMETER
     const std::string want(label, strnlen(label, 16));
-    for (const std::string& have : installedDlc()) {
-        if (have != want) continue;
-        std::memset(info, 0, sizeof(*info));
-        std::memcpy(info->entitlementLabel, have.data(), have.size());
-        info->status = 4;
-        return 0;
+    const auto& have = installedDlc();
+    const bool installed = std::find(have.begin(), have.end(), want) != have.end();
+    { // once per label: the game may ask every frame
+        static std::mutex m;
+        static std::vector<std::string> logged;
+        std::lock_guard<std::mutex> lock(m);
+        if (std::find(logged.begin(), logged.end(), want) == logged.end()) {
+            logged.push_back(want);
+            std::fprintf(stderr, "[appcontent] game asked for DLC %s: %s\n", want.c_str(),
+                         installed ? "installed" : "not installed");
+        }
     }
-    std::fprintf(stderr, "[appcontent] game asked for DLC %s: not installed\n", want.c_str());
-    return int32_t(0x80D90007); // DRM_NO_ENTITLEMENT
+    if (!installed) return int32_t(0x80D90007); // DRM_NO_ENTITLEMENT
+    std::memset(info, 0, sizeof(*info));
+    std::memcpy(info->entitlementLabel, want.data(), want.size());
+    info->status = 4;
+    return 0;
+}
+// Scans for DLC here, so the log lists what is installed even when the game never asks.
+int32_t sceAppContentInitialize(const void*, void*) {
+    installedDlc();
+    return 0;
 }
 int32_t sceAppContentTemporaryDataMount2(int32_t, char* mountPoint) {
     std::snprintf(mountPoint, 16, "/temp0");
@@ -906,7 +936,7 @@ void registerServicesHle() {
     HLE(ac, sceAppContentAppParamGetInt);
     HLE(ac, sceAppContentGetAddcontInfo);
     HLE(ac, sceAppContentTemporaryDataMount2);
-    regs(ac, {"sceAppContentInitialize"}, zero);
+    HLE(ac, sceAppContentInitialize);
 
     regs("libSceSysmodule",
          {"sceSysmoduleLoadModule", "sceSysmoduleIsLoaded", "sceSysmoduleUnloadModule",
