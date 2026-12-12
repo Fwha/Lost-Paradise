@@ -182,6 +182,10 @@ int main(int argc, char** argv) {
     for (auto& m : owned) modules.push_back(m.get());
 
     host::process().eboot = modules[0];
+#ifndef LPN_VERSION
+#define LPN_VERSION "dev"
+#endif
+    std::fprintf(stderr, "[host] Lost Paradise %s\n", LPN_VERSION);
     host::process().gameDir = fs::absolute(gameDir).string();
     host::process().dataDir = fs::absolute(dataDir).string();
     host::process().titleId = host::gameTitleId(gameDir);

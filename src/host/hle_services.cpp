@@ -150,15 +150,28 @@ const std::vector<std::string>& installedDlc() {
 int32_t sceAppContentGetAddcontInfo(uint32_t, const char* label, AddcontInfo* info) {
     if (!label || !info) return int32_t(0x80D90002); // PARAMETER
     const std::string want(label, strnlen(label, 16));
-    for (const std::string& have : installedDlc()) {
-        if (have != want) continue;
-        std::memset(info, 0, sizeof(*info));
-        std::memcpy(info->entitlementLabel, have.data(), have.size());
-        info->status = 4;
-        return 0;
+    const auto& have = installedDlc();
+    const bool installed = std::find(have.begin(), have.end(), want) != have.end();
+    { // once per label: the game may ask every frame
+        static std::mutex m;
+        static std::vector<std::string> logged;
+        std::lock_guard<std::mutex> lock(m);
+        if (std::find(logged.begin(), logged.end(), want) == logged.end()) {
+            logged.push_back(want);
+            std::fprintf(stderr, "[appcontent] game asked for DLC %s: %s\n", want.c_str(),
+                         installed ? "installed" : "not installed");
+        }
     }
-    std::fprintf(stderr, "[appcontent] game asked for DLC %s: not installed\n", want.c_str());
-    return int32_t(0x80D90007); // DRM_NO_ENTITLEMENT
+    if (!installed) return int32_t(0x80D90007); // DRM_NO_ENTITLEMENT
+    std::memset(info, 0, sizeof(*info));
+    std::memcpy(info->entitlementLabel, want.data(), want.size());
+    info->status = 4;
+    return 0;
+}
+// Scans for DLC here, so the log lists what is installed even when the game never asks.
+int32_t sceAppContentInitialize(const void*, void*) {
+    installedDlc();
+    return 0;
 }
 int32_t sceAppContentTemporaryDataMount2(int32_t, char* mountPoint) {
     std::snprintf(mountPoint, 16, "/temp0");
@@ -906,7 +919,7 @@ void registerServicesHle() {
     HLE(ac, sceAppContentAppParamGetInt);
     HLE(ac, sceAppContentGetAddcontInfo);
     HLE(ac, sceAppContentTemporaryDataMount2);
-    regs(ac, {"sceAppContentInitialize"}, zero);
+    HLE(ac, sceAppContentInitialize);
 
     regs("libSceSysmodule",
          {"sceSysmoduleLoadModule", "sceSysmoduleIsLoaded", "sceSysmoduleUnloadModule",
