@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -109,6 +110,57 @@ void enableSensors(SDL_GameController* gc) {
         std::fprintf(stderr, "[pad] %s: motion from %s\n", SDL_GameControllerName(gc),
                      gHasSensors ? "its sensors" : "the right stick");
 }
+
+// Every connected controller, by SDL instance id. The game reads one pad: the one last pressed,
+// so a controller plugged in later takes over as soon as it is used, even if another (a virtual
+// pad such as Steam Input's, or a receiver with nothing paired) was opened first.
+struct Pads {
+    std::map<SDL_JoystickID, SDL_GameController*> open;
+    SDL_JoystickID active = -1;
+
+    SDL_GameController* current() const {
+        const auto it = open.find(active);
+        return it == open.end() ? nullptr : it->second;
+    }
+    void use(SDL_JoystickID id) {
+        if (id == active || !open.count(id)) return;
+        active = id;
+        std::fprintf(stderr, "[pad] using %s\n", SDL_GameControllerName(current()));
+        enableSensors(current());
+    }
+    void added(int deviceIndex) {
+        SDL_GameController* gc = SDL_GameControllerOpen(deviceIndex);
+        if (!gc) {
+            std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", deviceIndex, SDL_GetError());
+            return;
+        }
+        const SDL_JoystickID id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc));
+        if (open.count(id)) { // already open (SDL reports the ones present at start up twice at times)
+            SDL_GameControllerClose(gc);
+            return;
+        }
+        open[id] = gc;
+        std::fprintf(stderr, "[pad] connected: %s\n", SDL_GameControllerName(gc));
+        if (!current()) use(id);
+    }
+    void removed(SDL_JoystickID id) {
+        const auto it = open.find(id);
+        if (it == open.end()) return;
+        std::fprintf(stderr, "[pad] disconnected: %s\n", SDL_GameControllerName(it->second));
+        SDL_GameControllerClose(it->second);
+        open.erase(it);
+        if (id != active) return;
+        active = -1;
+        enableSensors(nullptr);
+        if (!open.empty()) use(open.begin()->first);
+    }
+    void event(const SDL_Event& e) {
+        if (e.type == SDL_CONTROLLERDEVICEADDED) added(e.cdevice.which);
+        else if (e.type == SDL_CONTROLLERDEVICEREMOVED) removed(e.cdevice.which);
+        else if (e.type == SDL_CONTROLLERBUTTONDOWN) use(e.cbutton.which);
+        else if (e.type == SDL_CONTROLLERAXISMOTION && (e.caxis.value > 16000 || e.caxis.value < -16000)) use(e.caxis.which);
+    }
+};
 
 // The controller's own sensors.
 bool readSensors(SDL_GameController* gc, PadState& p, float dt) {
@@ -336,7 +388,7 @@ void presenterThread() {
     }
     applyWindowMode(win);
     applyFrameRate(win);
-    SDL_GameController* gc = nullptr;
+    Pads pads;
     SDL_Texture* tex = nullptr;
     uint32_t texW = 0, texH = 0, texFormat = 0;
 
@@ -370,18 +422,10 @@ void presenterThread() {
                 if (y > 0) gWheelUp = 3;       // about 50 ms: long enough for the game to see a press
                 else if (y < 0) gWheelDown = 3;
             }
-            if (e.type == SDL_CONTROLLERDEVICEADDED && !gc) {
-                gc = SDL_GameControllerOpen(e.cdevice.which);
-                enableSensors(gc);
-            }
-            if (e.type == SDL_CONTROLLERDEVICEREMOVED && gc) {
-                SDL_GameControllerClose(gc);
-                gc = nullptr;
-                enableSensors(nullptr);
-            }
+            pads.event(e);
         }
         updateMouseCapture(win);
-        pollPad(gc);
+        pollPad(pads.current());
         applyDisplayOptions(win);
 #if SDL_VERSION_ATLEAST(2, 0, 18)
         if (displaySettings().vsync != vsync) { // changed in the PC Settings screen
