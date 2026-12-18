@@ -173,18 +173,35 @@ const std::vector<Tab> kTabs = {
           [](const DisplaySettings& s) { return int(s.speakers); },
           [](DisplaySettings& s, int i) { s.speakers = host::Speakers(std::clamp(i, 0, host::kSpeakerChoices - 1)); }},
      }},
-    {"Controller",
+    {"Controls",
      {
          {"Button Icons", "Which controller's buttons to show. Auto matches your controller.", true,
           [](const DisplaySettings&) { return names(host::kButtonIconNames, host::kButtonIconChoices); },
           [](const DisplaySettings& s) { return int(s.buttonIcons); },
           [](DisplaySettings& s, int i) { s.buttonIcons = host::ButtonIcons(i); }},
+         {"Mouse Camera",
+          "Turn the camera with the mouse. The cursor stays in the game window while you play; F11 frees it. "
+          "Off: the mouse only shakes the controller, as before.",
+          false, nullptr, [](const DisplaySettings& s) { return int(s.mouseCamera); },
+          [](DisplaySettings& s, int v) { s.mouseCamera = v; }},
+         {"Mouse Sensitivity", "How far the camera turns as you move the mouse.", false,
+          [](const DisplaySettings&) {
+              std::vector<std::string> out;
+              for (int i = 1; i <= host::kMouseSensitivityMax; ++i) out.push_back(std::to_string(i));
+              return out;
+          },
+          [](const DisplaySettings& s) { return std::clamp(s.mouseSensitivity, 1, host::kMouseSensitivityMax) - 1; },
+          [](DisplaySettings& s, int i) { s.mouseSensitivity = std::clamp(i + 1, 1, host::kMouseSensitivityMax); },
+          "Mouse Camera"},
+         {"Invert Mouse Y", "Moving the mouse forward looks down instead of up.", false, nullptr,
+          [](const DisplaySettings& s) { return int(s.invertMouseY); }, [](DisplaySettings& s, int v) { s.invertMouseY = v; },
+          "Mouse Camera"},
      }},
-    {"Keyboard",
+    {"Keyboard & Mouse",
      {},
      true,
-     "Click a control, then press the key for it; click it again to stop waiting. A key already in use "
-     "moves to the control's old key. Clear unbinds it."},
+     "Click a box, then press a key, click a mouse button on it or turn the wheel. "
+     "A key in use elsewhere swaps with the old one. X clears both."},
     {"Extras",
      {
          {"Skip Intro Logos", "Go straight to the title screen when the game starts.", false, nullptr,

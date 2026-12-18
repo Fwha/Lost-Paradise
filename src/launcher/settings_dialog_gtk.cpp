@@ -62,7 +62,8 @@ using gboolean = int;
     X(void, gtk_widget_set_tooltip_text, (W, const char*))                                                 \
     X(void, gtk_widget_set_size_request, (W, int, int))                                                    \
     X(void, gtk_widget_set_hexpand, (W, gboolean))                                                         \
-    X(void, gtk_widget_set_sensitive, (W, gboolean))                                                       \
+    X(void, gtk_widget_set_sensitive, (W, gboolean))                                                      \
+    X(void, gtk_widget_add_events, (W, int))                                                       \
     X(void, gtk_widget_set_margin_start, (W, int))                                                         \
     X(void, gtk_widget_set_margin_end, (W, int))                                                           \
     X(void, gtk_widget_set_margin_top, (W, int))                                                           \
@@ -122,39 +123,50 @@ struct Row {
     const Tab* tab = nullptr;
 };
 
-// The Keyboard tab: a button per action showing its key, and one to clear it.
+// The Keyboard & Mouse tab: per action, a button for each of its two bindings showing the key,
+// and one to clear both.
 struct KeyRow {
+    int binding; // the action, or the action + kKeyActions for its second binding
+    W button;
+};
+struct ClearRow {
     int action;
-    W button, clear;
+    W button;
 };
 
 struct Rows {
     const Gtk* g;
     std::vector<Row> rows;
     std::vector<KeyRow> keyRows;
+    std::vector<ClearRow> clearRows;
     host::KeyBindings keys{};
-    int waiting = -1; // the action whose button waits for a key, or -1
+    int waiting = -1; // the binding whose button waits for a key, or -1
 };
 
 void showKeys(const Rows& rs) {
     for (const KeyRow& k : rs.keyRows)
-        rs.g->gtk_button_set_label(k.button, k.action == rs.waiting ? "Press a key..."
-                                                                     : host::keyLabel(rs.keys[size_t(k.action)]));
+        rs.g->gtk_button_set_label(k.button, k.binding == rs.waiting ? "Press a key..."
+                                                                      : host::keyLabel(rs.keys[size_t(k.binding)]));
+}
+void bind(Rows& rs, uint16_t key) {
+    host::bindKey(rs.keys, rs.waiting, key);
+    rs.waiting = -1;
+    showKeys(rs);
 }
 void onKeyClicked(W button, void* rows) {
     Rows& rs = *static_cast<Rows*>(rows);
     for (const KeyRow& k : rs.keyRows)
-        if (k.button == button) rs.waiting = rs.waiting == k.action ? -1 : k.action;
+        if (k.button == button) rs.waiting = k.binding;
     showKeys(rs);
 }
 void onClearClicked(W button, void* rows) {
     Rows& rs = *static_cast<Rows*>(rows);
-    for (const KeyRow& k : rs.keyRows)
-        if (k.clear == button) rs.keys[size_t(k.action)] = 0;
+    for (const ClearRow& c : rs.clearRows)
+        if (c.button == button) rs.keys[size_t(c.action)] = rs.keys[size_t(c.action + host::kKeyActions)] = 0;
     rs.waiting = -1;
     showKeys(rs);
 }
-// GdkEventKey, as GTK 3 lays it out.
+// GdkEventKey, GdkEventButton and GdkEventScroll, as GTK 3 lays them out.
 struct KeyEvent {
     int type;
     W window;
@@ -165,17 +177,60 @@ struct KeyEvent {
     char* string;
     uint16_t hardwareKeycode; // X11 and Wayland: the evdev code + 8
 };
+struct ButtonEvent {
+    int type;
+    W window;
+    signed char sendEvent;
+    uint32_t time;
+    double x, y;
+    double* axes;
+    unsigned state, button; // 1 left, 2 middle, 3 right, 8 back, 9 forward
+};
+struct ScrollEvent {
+    int type;
+    W window;
+    signed char sendEvent;
+    uint32_t time;
+    double x, y;
+    unsigned state;
+    int direction; // 0 up, 1 down, 2 left, 3 right, 4 smooth (deltaY)
+    W device;
+    double xRoot, yRoot, deltaX, deltaY;
+};
 // While a button waits, the next key is its: taken before the window sees it (so Esc, Enter or
 // Space binds rather than closing the window or pressing a button). A key that cannot be bound
 // is swallowed and the button keeps waiting.
 gboolean onKeyPress(W, KeyEvent* e, void* rows) {
     Rows& rs = *static_cast<Rows*>(rows);
     if (rs.waiting < 0) return false;
-    if (const host::KeyInfo* k = host::keyByEvdev(int(e->hardwareKeycode) - 8)) {
-        host::bindKey(rs.keys, rs.waiting, k->scancode);
-        rs.waiting = -1;
-        showKeys(rs);
+    if (const host::KeyInfo* k = host::keyByEvdev(int(e->hardwareKeycode) - 8)) bind(rs, k->scancode);
+    return true;
+}
+// A mouse button pressed on the waiting button binds that mouse button. Anywhere else, or on a
+// button that isn't waiting, the click does what it does.
+gboolean onButtonPress(W button, ButtonEvent* e, void* rows) {
+    Rows& rs = *static_cast<Rows*>(rows);
+    if (rs.waiting < 0 || e->type != 4) return false; // GDK_BUTTON_PRESS (not the double-click ones)
+    for (const KeyRow& k : rs.keyRows) {
+        if (k.button != button || k.binding != rs.waiting) continue;
+        const unsigned b = e->button;
+        const uint16_t code = b == 1   ? host::kMouseLeft
+                              : b == 2 ? host::kMouseMiddle
+                              : b == 3 ? host::kMouseRight
+                              : b == 8 ? host::kMouseX1
+                              : b == 9 ? host::kMouseX2
+                                       : 0;
+        if (code) bind(rs, code);
+        return true;
     }
+    return false;
+}
+gboolean onScroll(W, ScrollEvent* e, void* rows) {
+    Rows& rs = *static_cast<Rows*>(rows);
+    if (rs.waiting < 0) return false;
+    const double dy = e->direction == 4 ? e->deltaY : e->direction == 0 ? -1 : e->direction == 1 ? 1 : 0;
+    if (dy < 0) bind(rs, host::kWheelUp);
+    else if (dy > 0) bind(rs, host::kWheelDown);
     return true;
 }
 
@@ -223,6 +278,7 @@ Result show(host::DisplaySettings& s, void*, const Image& art, const std::functi
     const Gtk& g = *gp;
 
     W dialog = g.gtk_dialog_new();
+    g.gtk_widget_add_events(dialog, (1 << 21) | (1 << 23)); // GDK_SCROLL_MASK, GDK_SMOOTH_SCROLL_MASK: the wheel binds
     g.gtk_window_set_title(dialog, "Lost Paradise - Settings");
     g.gtk_window_set_modal(dialog, true);
     g.gtk_window_set_resizable(dialog, false);
@@ -265,24 +321,28 @@ Result show(host::DisplaySettings& s, void*, const Image& art, const std::functi
         int y = 0;
         if (t.keys) {
             g.gtk_grid_set_row_spacing(grid, 4);
-            g.gtk_grid_set_column_spacing(grid, 8);
+            g.gtk_grid_set_column_spacing(grid, 4);
             for (int a = 0; a < host::kKeyActions; ++a) {
-                const int col = a < kKeyRows ? 0 : 4, row = a < kKeyRows ? a : a - kKeyRows;
+                const int col = a < kKeyRows ? 0 : 5, row = a < kKeyRows ? a : a - kKeyRows;
                 W label = g.gtk_label_new(host::kKeyActionNames[a]);
                 g.gtk_label_set_xalign(label, 0);
-                g.gtk_widget_set_size_request(label, 92, -1);
+                g.gtk_widget_set_size_request(label, 88, -1);
                 g.gtk_grid_attach(grid, label, col, row, 1, 1);
-                W button = g.gtk_button_new_with_label("");
-                g.gtk_widget_set_size_request(button, 112, -1);
-                g.gtk_grid_attach(grid, button, col + 1, row, 1, 1);
-                W clear = g.gtk_button_new_with_label("Clear");
-                g.gtk_grid_attach(grid, clear, col + 2, row, 1, 1);
+                for (int slot = 0; slot < host::kKeySlots; ++slot) {
+                    W button = g.gtk_button_new_with_label("");
+                    g.gtk_widget_set_size_request(button, 104, -1);
+                    g.gtk_grid_attach(grid, button, col + 1 + slot, row, 1, 1);
+                    rs.keyRows.push_back({a + slot * host::kKeyActions, button});
+                }
+                W clear = g.gtk_button_new_with_label("X");
+                g.gtk_widget_set_tooltip_text(clear, "Clear both");
+                g.gtk_grid_attach(grid, clear, col + 3, row, 1, 1);
+                rs.clearRows.push_back({a, clear});
                 if (col == 0) { // a gap between the columns
                     W gap = g.gtk_label_new("");
-                    g.gtk_widget_set_size_request(gap, 10, -1);
-                    g.gtk_grid_attach(grid, gap, 3, row, 1, 1);
+                    g.gtk_widget_set_size_request(gap, 8, -1);
+                    g.gtk_grid_attach(grid, gap, 4, row, 1, 1);
                 }
-                rs.keyRows.push_back({a, button, clear});
             }
             y = kKeyRows;
         }
@@ -335,10 +395,13 @@ Result show(host::DisplaySettings& s, void*, const Image& art, const std::functi
     rs.keys = s.keys;
     for (const KeyRow& k : rs.keyRows) {
         g.g_signal_connect_data(k.button, "clicked", reinterpret_cast<void (*)()>(&onKeyClicked), &rs, nullptr, 0);
-        g.g_signal_connect_data(k.clear, "clicked", reinterpret_cast<void (*)()>(&onClearClicked), &rs, nullptr, 0);
+        g.g_signal_connect_data(k.button, "button-press-event", reinterpret_cast<void (*)()>(&onButtonPress), &rs, nullptr, 0);
     }
+    for (const ClearRow& c : rs.clearRows)
+        g.g_signal_connect_data(c.button, "clicked", reinterpret_cast<void (*)()>(&onClearClicked), &rs, nullptr, 0);
     showKeys(rs);
     g.g_signal_connect_data(dialog, "key-press-event", reinterpret_cast<void (*)()>(&onKeyPress), &rs, nullptr, 0);
+    g.g_signal_connect_data(dialog, "scroll-event", reinterpret_cast<void (*)()>(&onScroll), &rs, nullptr, 0);
 
     int response = 0;
     g.g_signal_connect_data(dialog, "response", reinterpret_cast<void (*)()>(&onResponse), &response, nullptr, 0);

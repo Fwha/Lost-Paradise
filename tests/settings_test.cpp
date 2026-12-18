@@ -128,6 +128,21 @@ int main() {
     CHECK_EQ(readText(ini, "key_cross = nonsense\n").keys[size_t(host::KeyAction::Cross)],
              host::keyById("Enter")->scancode);
     CHECK_EQ(host::keyByWinScan(0x48, true)->scancode, host::keyByEvdev(103)->scancode); // Up
+    // The second set (the mouse's by default) and the mouse settings.
+    CHECK_EQ(s.keys[size_t(host::KeyAction::Square) + host::kKeyActions], host::kMouseLeft);
+    s = host::DisplaySettings{};
+    host::bindKey(s.keys, int(host::KeyAction::Cross) + host::kKeyActions, host::kMouseLeft); // from Square's
+    CHECK_EQ(s.keys[size_t(host::KeyAction::Square) + host::kKeyActions], 0);
+    s.mouseCamera = false, s.mouseSensitivity = 8, s.invertMouseY = true;
+    CHECK_EQ(host::writeSettings(ini.string(), s), true);
+    t = host::DisplaySettings{};
+    host::readSettings(ini.string(), t);
+    CHECK_EQ(t.keys == s.keys, true);
+    CHECK_EQ(t.mouseCamera, false);
+    CHECK_EQ(t.mouseSensitivity, 8);
+    CHECK_EQ(t.invertMouseY, true);
+    CHECK_EQ(readText(ini, "").mouseCamera, true);
+    CHECK_EQ(host::keyByWinScan(0, false) == nullptr, true); // the mouse's entries have no scan code
 
     fs::remove(ini);
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

@@ -138,12 +138,22 @@ void readSettings(const std::string& path, DisplaySettings& s) {
         } else if (!std::strcmp(key, "speakers")) {
             for (int i = 0; i < kSpeakerChoices; ++i)
                 if (!std::strcmp(value, kSpeakerKeys[i])) s.speakers = Speakers(i);
-        } else if (!std::strncmp(key, "key_", 4)) {
-            for (int i = 0; i < kKeyActions; ++i)
-                if (!std::strcmp(key + 4, kKeyActionIds[i])) {
-                    if (!std::strcmp(value, "none")) s.keys[size_t(i)] = 0;
-                    else if (const KeyInfo* k = keyById(value)) bindKey(s.keys, i, k->scancode);
-                }
+        } else if (!std::strncmp(key, "key_", 4)) { // key_cross, and key_cross_2 for the second set
+            for (int i = 0; i < kKeyBindings; ++i) {
+                const char* id = kKeyActionIds[i % kKeyActions];
+                const size_t n = std::strlen(id);
+                const char* rest = key + 4;
+                if (std::strncmp(rest, id, n) || std::strcmp(rest + n, i < kKeyActions ? "" : "_2")) continue;
+                if (!std::strcmp(value, "none")) s.keys[size_t(i)] = 0;
+                else if (const KeyInfo* k = keyById(value)) bindKey(s.keys, i, k->scancode);
+            }
+        } else if (!std::strcmp(key, "mouse_camera")) {
+            s.mouseCamera = std::strcmp(value, "off") != 0;
+        } else if (!std::strcmp(key, "mouse_sensitivity")) {
+            const int v = std::atoi(value);
+            if (v >= 1 && v <= kMouseSensitivityMax) s.mouseSensitivity = v;
+        } else if (!std::strcmp(key, "invert_mouse_y")) {
+            s.invertMouseY = !std::strcmp(value, "on");
         } else if (!std::strcmp(key, "aspect")) {
             for (int i = 0; i < kAspectChoices; ++i)
                 if (!std::strcmp(value, kAspectKeys[i])) s.aspect = AspectRatio(i);
@@ -180,10 +190,13 @@ bool writeSettings(const std::string& path, const DisplaySettings& s) {
     std::fprintf(f, "renderer = %s\n", s.nativeRenderer ? "native" : "translated");
     std::fprintf(f, "volume = %d\n", s.volume);
     std::fprintf(f, "speakers = %s\n", kSpeakerKeys[int(s.speakers)]);
-    for (int i = 0; i < kKeyActions; ++i) {
+    for (int i = 0; i < kKeyBindings; ++i) {
         const KeyInfo* k = keyByScancode(s.keys[size_t(i)]);
-        std::fprintf(f, "key_%s = %s\n", kKeyActionIds[i], k ? k->id : "none");
+        std::fprintf(f, "key_%s%s = %s\n", kKeyActionIds[i % kKeyActions], i < kKeyActions ? "" : "_2", k ? k->id : "none");
     }
+    std::fprintf(f, "mouse_camera = %s\n", s.mouseCamera ? "on" : "off");
+    std::fprintf(f, "mouse_sensitivity = %d\n", s.mouseSensitivity);
+    std::fprintf(f, "invert_mouse_y = %s\n", s.invertMouseY ? "on" : "off");
     return std::fclose(f) == 0;
 }
 

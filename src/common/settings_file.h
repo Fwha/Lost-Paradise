@@ -90,6 +90,9 @@ enum class Speakers { Stereo, Surround };
 constexpr int kSpeakerChoices = 2;
 constexpr const char* kSpeakerNames[kSpeakerChoices] = {"Stereo", "Surround 7.1"};
 
+// Mouse Sensitivity: how far the camera turns for the mouse's movement, 1 to 10.
+constexpr int kMouseSensitivityMax = 10, kMouseSensitivityDefault = 5;
+
 struct DisplaySettings {
     WindowMode window = WindowMode::Windowed;
     // The game's 3D resolution; 0 keeps the game's own (1600x896, as on a base PS4).
@@ -124,7 +127,12 @@ struct DisplaySettings {
     bool nativeRenderer = true;
     int volume = kVolumeDefault; // percent, one of kVolumeChoices
     Speakers speakers = Speakers::Stereo;
-    KeyBindings keys = kDefaultKeys; // the keyboard's controls (common/keys.h)
+    KeyBindings keys = kDefaultKeys; // the keyboard's and mouse's controls (common/keys.h)
+    // Moving the mouse turns the camera (the right stick), with the cursor kept in the window
+    // while playing. Off: the mouse only shakes the pad, as before.
+    bool mouseCamera = true;
+    int mouseSensitivity = kMouseSensitivityDefault; // 1 .. kMouseSensitivityMax
+    bool invertMouseY = false;
 };
 
 constexpr const char* kSettingsFile = "lpn-display.ini";

@@ -173,16 +173,61 @@ void mouseShake(PadState& p, float dt) {
     p.angularVelocity[0] += moved[1] * kRadPerPixel / dt; // up and down: pitch
 }
 
+// Mouse Camera: the mouse's speed as the right stick's tilt, as a game made for a stick reads
+// it. The cursor is held in the window (relative mode) while playing, so it can turn on.
+bool gMouseCaptured = false;
+int gWheelUp = 0, gWheelDown = 0; // polls left that a wheel notch holds its binding down
+void mouseCamera(PadState& p, float dt, const DisplaySettings& ds) {
+    static float vel[2] = {};
+    const float moved[2] = {gMouseDx, gMouseDy};
+    gMouseDx = gMouseDy = 0;
+    if (dt <= 0 || !gMouseCaptured) {
+        vel[0] = vel[1] = 0;
+        return;
+    }
+    // Full tilt at 2500 pixels a second at the default sensitivity (5); a little tilt past the
+    // stick's dead zone as soon as it moves, so slow aiming still turns.
+    const float perPx = 0.0004f * std::clamp(ds.mouseSensitivity, 1, kMouseSensitivityMax) / kMouseSensitivityDefault;
+    constexpr float kDeadZone = 0.15f;
+    uint8_t* out[2] = {&p.rx, &p.ry};
+    for (int i = 0; i < 2; ++i) {
+        vel[i] = 0.5f * vel[i] + 0.5f * moved[i] / dt; // smoothed, pixels a second
+        float t = vel[i] * perPx * (i == 1 && ds.invertMouseY ? -1 : 1);
+        if (std::fabs(t) < 0.01f) continue;
+        t = std::clamp(std::copysign(kDeadZone + (1 - kDeadZone) * std::fabs(t), t), -1.0f, 1.0f);
+        const int base = int(*out[i]) - 128; // the keys' or controller's tilt, if any
+        *out[i] = uint8_t(std::clamp(128 + base + int(std::lround(t * 127)), 0, 255));
+    }
+}
+
+// Holds the cursor in the window (hidden, reporting movement only) while playing with Mouse
+// Camera on; frees it while one of our menus is open or the window is not in front.
+void updateMouseCapture(SDL_Window* win) {
+    const bool want = displaySettings().mouseCamera && !saveMenuOpen() && !displayMenuOpen() &&
+                      (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    if (want == gMouseCaptured) return;
+    if (SDL_SetRelativeMouseMode(want ? SDL_TRUE : SDL_FALSE) != 0 && want) return; // try again next frame
+    gMouseCaptured = want;
+    gMouseDx = gMouseDy = 0;
+}
+
 // Keyboard: the keys set in the launcher's Settings (Keyboard tab; common/keys.h). By default
 // arrows = d-pad, WASD = left stick, IJKL = right stick, Enter = Cross, Backspace = Circle,
 // Z = Square, X = Triangle, Q/E = L1/R1, 1/3 = L2/R2, Esc = Options, Tab = Touch Pad.
 void pollPad(SDL_GameController* gc) {
     const Uint8* k = SDL_GetKeyboardState(nullptr);
-    const KeyBindings& keys = displaySettings().keys;
-    auto held = [&](KeyAction a) {
-        const uint16_t sc = keys[size_t(a)];
-        return sc != 0 && sc < SDL_NUM_SCANCODES && k[sc] != 0;
+    const Uint32 mouse = gMouseCaptured ? SDL_GetMouseState(nullptr, nullptr) : 0;
+    const DisplaySettings& ds = displaySettings();
+    const KeyBindings& keys = ds.keys;
+    auto down = [&](uint16_t code) {
+        if (!code) return false;
+        if (code < SDL_NUM_SCANCODES) return k[code] != 0;
+        if (code == kWheelUp) return gWheelUp > 0;
+        if (code == kWheelDown) return gWheelDown > 0;
+        if (code > kMouseButton && code <= kMouseX2) return (mouse & SDL_BUTTON(code - kMouseButton)) != 0;
+        return false;
     };
+    auto held = [&](KeyAction a) { return down(keys[size_t(a)]) || down(keys[size_t(a) + kKeyActions]); };
     PadState p;
     auto bit = [&](bool on, uint32_t b) { if (on) p.buttons |= b; };
     bit(held(KeyAction::DpadUp), kUp);
@@ -241,8 +286,11 @@ void pollPad(SDL_GameController* gc) {
     const Uint64 tick = SDL_GetPerformanceCounter();
     const float dt = std::min(float(double(tick - lastTick) / double(SDL_GetPerformanceFrequency())), 0.1f);
     lastTick = tick;
+    if (gWheelUp > 0) --gWheelUp;
+    if (gWheelDown > 0) --gWheelDown;
+    if (ds.mouseCamera) mouseCamera(p, dt, ds);
     if (!readSensors(gc, p, dt)) stickMotion(p, dt);
-    mouseShake(p, dt);
+    if (!ds.mouseCamera) mouseShake(p, dt);
     // The game sees nothing while one of our menus is open, nor the keys still held as it closes.
     static bool suppress = false;
     if (saveMenuOpen() || displayMenuOpen()) suppress = true;
@@ -250,6 +298,21 @@ void pollPad(SDL_GameController* gc) {
     if (suppress) p = PadState{};
     std::lock_guard lock(gPadMutex);
     gPad = p;
+}
+
+// A mouse event in the renderer's pixels, which the menus draw in (more than the window's on a
+// high-DPI display).
+SDL_Event inRendererPixels(const SDL_Event& e, SDL_Window* win, SDL_Renderer* ren) {
+    SDL_Event o = e;
+    int ww = 0, wh = 0, rw = 0, rh = 0;
+    SDL_GetWindowSize(win, &ww, &wh);
+    SDL_GetRendererOutputSize(ren, &rw, &rh);
+    if (ww <= 0 || wh <= 0) return o;
+    const float sx = float(rw) / ww, sy = float(rh) / wh;
+    if (e.type == SDL_MOUSEMOTION) o.motion.x = int(e.motion.x * sx), o.motion.y = int(e.motion.y * sy);
+    if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)
+        o.button.x = int(e.button.x * sx), o.button.y = int(e.button.y * sy);
+    return o;
 }
 
 void presenterThread() {
@@ -280,8 +343,9 @@ void presenterThread() {
     for (;;) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            if (displayMenuEvent(e, win)) continue;
-            if (saveMenuEvent(e)) continue;
+            const SDL_Event pe = inRendererPixels(e, win, ren);
+            if (displayMenuEvent(pe, win)) continue;
+            if (saveMenuEvent(pe)) continue;
             if (e.type == SDL_QUIT) {
                 std::fprintf(stderr, "[window] closed\n");
                 printUnimplementedSummary();
@@ -301,6 +365,11 @@ void presenterThread() {
             if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F9 && !e.key.repeat) coverage::onKey();
             if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F8 && !e.key.repeat) combo_trace::onKey();
             if (e.type == SDL_MOUSEMOTION) gMouseDx += float(e.motion.xrel), gMouseDy += float(e.motion.yrel);
+            if (e.type == SDL_MOUSEWHEEL && gMouseCaptured) {
+                const int y = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+                if (y > 0) gWheelUp = 3;       // about 50 ms: long enough for the game to see a press
+                else if (y < 0) gWheelDown = 3;
+            }
             if (e.type == SDL_CONTROLLERDEVICEADDED && !gc) {
                 gc = SDL_GameControllerOpen(e.cdevice.which);
                 enableSensors(gc);
@@ -311,6 +380,7 @@ void presenterThread() {
                 enableSensors(nullptr);
             }
         }
+        updateMouseCapture(win);
         pollPad(gc);
         applyDisplayOptions(win);
 #if SDL_VERSION_ATLEAST(2, 0, 18)

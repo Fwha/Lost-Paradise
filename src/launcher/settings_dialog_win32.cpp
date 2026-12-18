@@ -21,12 +21,13 @@ namespace launcher::settings {
 namespace {
 
 constexpr int kDefaultsId = 100, kTabId = 101, kFirstControlId = 200;
-// The Keyboard tab's buttons: a key's at kKeyButtonId + its action, its Clear at kClearButtonId + it.
+// The Keyboard & Mouse tab's buttons: a binding's at kKeyButtonId + the binding (common/keys.h),
+// an action's X (clear both) at kClearButtonId + the action.
 constexpr int kKeyButtonId = 2000, kClearButtonId = 2100;
-// Its columns at 96 DPI: the label, the key's button and Clear, the second column kKeyColumnW on.
-constexpr int kKeyLabelW = 104, kKeyButtonW = 110, kClearW = 50, kKeyColumnW = 284;
+// Its columns at 96 DPI: the label, the two bindings and X, the second column kKeyColumnW on.
+constexpr int kKeyLabelW = 88, kKeyButtonW = 96, kClearW = 24, kKeyColumnW = 320;
 // The layout at 96 DPI.
-constexpr int kClientW = 604, kBannerH = 80, kMargin = 10, kMinTabH = 330, kRowH = 28, kLabelW = 180, kControlW = 240;
+constexpr int kClientW = 688, kBannerH = 80, kMargin = 10, kMinTabH = 330, kRowH = 28, kLabelW = 180, kControlW = 240;
 constexpr int kButtonW = 130, kButtonH = 26;
 // Tab page: the rows start kRowsTop below the tab control's top; the note (two lines) sits
 // kNoteBottom above its bottom, with a gap of kNoteGap under the last row.
@@ -57,7 +58,7 @@ struct Row {
 
 struct KeyRow {
     int action, tab;
-    HWND label, button, clear;
+    HWND label, button[host::kKeySlots], clear;
 };
 
 struct State {
@@ -65,7 +66,7 @@ struct State {
     std::vector<Row> rows;
     std::vector<KeyRow> keyRows;
     host::KeyBindings keys{};
-    int waiting = -1;      // the action whose button waits for a key, or -1
+    int waiting = -1;      // the binding whose button waits for a key, or -1
     bool swallowUp = false; // the bound key's release is kept from the window too
     std::vector<std::pair<int, HWND>> notes; // each tab's note line
     HBRUSH page = nullptr;                   // the tab pages' background, under their labels
@@ -100,12 +101,15 @@ void updateEnabled(const State& st) {
 
 void showKeys(const State& st) {
     for (const KeyRow& k : st.keyRows)
-        SetWindowTextW(k.button, k.action == st.waiting ? L"Press a key..." : wide(host::keyLabel(st.keys[size_t(k.action)])).c_str());
+        for (int slot = 0; slot < host::kKeySlots; ++slot) {
+            const int b = k.action + slot * host::kKeyActions;
+            SetWindowTextW(k.button[slot], b == st.waiting ? L"Press a key..." : wide(host::keyLabel(st.keys[size_t(b)])).c_str());
+        }
 }
 
 void showTab(State& st, int tab) {
     for (const KeyRow& k : st.keyRows)
-        for (HWND c : {k.label, k.button, k.clear}) ShowWindow(c, k.tab == tab ? SW_SHOW : SW_HIDE);
+        for (HWND c : {k.label, k.button[0], k.button[1], k.clear}) ShowWindow(c, k.tab == tab ? SW_SHOW : SW_HIDE);
     for (const Row& r : st.rows) {
         if (r.label) ShowWindow(r.label, r.tab == tab ? SW_SHOW : SW_HIDE);
         ShowWindow(r.control, r.tab == tab ? SW_SHOW : SW_HIDE);
@@ -130,12 +134,12 @@ LRESULT CALLBACK wndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             updateEnabled(*st);
             st->keys = host::DisplaySettings{}.keys, st->waiting = -1;
             showKeys(*st);
-        } else if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) >= kKeyButtonId && LOWORD(wp) < kKeyButtonId + host::kKeyActions) {
-            const int a = LOWORD(wp) - kKeyButtonId;
-            st->waiting = st->waiting == a ? -1 : a;
+        } else if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) >= kKeyButtonId && LOWORD(wp) < kKeyButtonId + host::kKeyBindings) {
+            st->waiting = LOWORD(wp) - kKeyButtonId;
             showKeys(*st);
         } else if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) >= kClearButtonId && LOWORD(wp) < kClearButtonId + host::kKeyActions) {
-            st->keys[size_t(LOWORD(wp) - kClearButtonId)] = 0, st->waiting = -1;
+            const int a = LOWORD(wp) - kClearButtonId;
+            st->keys[size_t(a)] = st->keys[size_t(a + host::kKeyActions)] = 0, st->waiting = -1;
             showKeys(*st);
         } else if (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == BN_CLICKED)
             updateEnabled(*st);
@@ -289,10 +293,12 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
         if (t.keys) {
             for (int a = 0; a < host::kKeyActions; ++a) {
                 const int x = x0 + (a < kKeyRows ? 0 : kKeyColumnW), ky = y0 + (a < kKeyRows ? a : a - kKeyRows) * kRowH;
-                KeyRow k{a, ti, nullptr, nullptr, nullptr};
+                KeyRow k{a, ti, nullptr, {}, nullptr};
                 k.label = make(L"STATIC", wide(host::kKeyActionNames[a]), SS_LEFT, x, ky + 4, kKeyLabelW - 6, 20, nextId++);
-                k.button = make(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, x + kKeyLabelW, ky, kKeyButtonW, 24, kKeyButtonId + a);
-                k.clear = make(L"BUTTON", L"Clear", WS_TABSTOP | BS_PUSHBUTTON, x + kKeyLabelW + kKeyButtonW + 4, ky, kClearW, 24,
+                for (int slot = 0; slot < host::kKeySlots; ++slot)
+                    k.button[slot] = make(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, x + kKeyLabelW + slot * (kKeyButtonW + 4), ky,
+                                          kKeyButtonW, 24, kKeyButtonId + a + slot * host::kKeyActions);
+                k.clear = make(L"BUTTON", L"X", WS_TABSTOP | BS_PUSHBUTTON, x + kKeyLabelW + 2 * (kKeyButtonW + 4), ky, kClearW, 24,
                                kClearButtonId + a);
                 st.keyRows.push_back(k);
             }
@@ -359,6 +365,32 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
             }
             if (st.swallowUp && (m.message == WM_KEYUP || m.message == WM_SYSKEYUP)) {
                 st.swallowUp = false;
+                continue;
+            }
+            // A mouse button pressed on the waiting button binds that button (a click elsewhere
+            // does what it does); the wheel binds wherever it is turned.
+            if (st.waiting >= 0 && GetDlgCtrlID(m.hwnd) == kKeyButtonId + st.waiting) {
+                uint16_t code = 0;
+                switch (m.message) {
+                case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: code = host::kMouseLeft; break;
+                case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: code = host::kMouseRight; break;
+                case WM_MBUTTONDOWN: case WM_MBUTTONDBLCLK: code = host::kMouseMiddle; break;
+                case WM_XBUTTONDOWN: case WM_XBUTTONDBLCLK:
+                    code = GET_XBUTTON_WPARAM(m.wParam) == XBUTTON1 ? host::kMouseX1 : host::kMouseX2;
+                    break;
+                default: break;
+                }
+                if (code) {
+                    host::bindKey(st.keys, st.waiting, code);
+                    st.waiting = -1;
+                    showKeys(st);
+                    continue;
+                }
+            }
+            if (st.waiting >= 0 && m.message == WM_MOUSEWHEEL && GET_WHEEL_DELTA_WPARAM(m.wParam) != 0) {
+                host::bindKey(st.keys, st.waiting, GET_WHEEL_DELTA_WPARAM(m.wParam) > 0 ? host::kWheelUp : host::kWheelDown);
+                st.waiting = -1;
+                showKeys(st);
                 continue;
             }
             // Ctrl+Tab and Ctrl+Shift+Tab change tabs, as in the system's own dialogs.

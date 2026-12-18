@@ -206,6 +206,22 @@ void quickDelete() {
     gScreen = Screen::Confirm;
 }
 
+// Where the last drawing put each save's row (bar false, the save's index) and each action or
+// Yes/No (bar true), in the renderer's pixels: for the mouse.
+struct Hit {
+    int x, y, w, h;
+    bool bar;
+    int index;
+};
+std::vector<Hit> gHits;
+bool gScrolls = false; // the list runs past the panel (and moves with the highlight)
+
+const Hit* hitAt(int x, int y) {
+    for (const Hit& h : gHits)
+        if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) return &h;
+    return nullptr;
+}
+
 void move(int d) {
     int& c = gScreen == Screen::List ? gCursor : gScreen == Screen::Actions ? gActionCursor : gConfirmCursor;
     const int n = gScreen == Screen::List ? int(gRows.size()) : gScreen == Screen::Actions ? int(gActions.size()) : 2;
@@ -607,6 +623,37 @@ bool saveMenuEvent(const SDL_Event& e) {
         }
         return true;
     }
+    // The mouse: pointing highlights (a save's row only while the list fits, as a list that
+    // scrolls would move under the pointer), a click on a save opens its actions, a click on an
+    // action does it, the right button goes back, the wheel moves.
+    if (e.type == SDL_MOUSEMOTION) {
+        if (const Hit* h = hitAt(e.motion.x, e.motion.y)) {
+            if (h->bar && gScreen == Screen::Actions) gActionCursor = h->index;
+            else if (h->bar && gScreen == Screen::Confirm) gConfirmCursor = h->index;
+            else if (!h->bar && gScreen == Screen::List && !gScrolls) gCursor = h->index;
+        }
+        return true;
+    }
+    if (e.type == SDL_MOUSEBUTTONDOWN) {
+        if (e.button.button == SDL_BUTTON_RIGHT) back();
+        else if (e.button.button == SDL_BUTTON_LEFT)
+            if (const Hit* h = hitAt(e.button.x, e.button.y)) {
+                if (h->bar) {
+                    (gScreen == Screen::Actions ? gActionCursor : gConfirmCursor) = h->index;
+                    select();
+                } else {
+                    gCursor = h->index;
+                    gScreen = Screen::List;
+                    select();
+                }
+            }
+        return true;
+    }
+    if (e.type == SDL_MOUSEWHEEL) {
+        if (e.wheel.y) move(e.wheel.y > 0 ? -1 : 1);
+        return true;
+    }
+    if (e.type == SDL_MOUSEBUTTONUP) return true;
     if (e.type == SDL_CONTROLLERBUTTONDOWN) {
         switch (e.cbutton.button) {
         case SDL_CONTROLLER_BUTTON_DPAD_UP: move(-1); break;
@@ -645,6 +692,8 @@ void drawSaveMenu(SDL_Renderer* ren) {
     const int listH = std::max(visible, 1) * (rowH + gap) - gap;
     const int panelH = headH + pad + listH + pad + barH + hintH;
     const int x0 = (w - panelW) / 2, y0 = (h - panelH) / 2;
+    gHits.clear();
+    gScrolls = n > visible;
 
     // Panel and header.
     fillR(ren, x0, y0, panelW, panelH, U(10), 16, 16, 22, 242);
@@ -673,6 +722,7 @@ void drawSaveMenu(SDL_Renderer* ren) {
         const Row& r = gRows[size_t(idx)];
         const bool sel = idx == gCursor;
         const int ry = listY + i * (rowH + gap);
+        gHits.push_back({listX, ry, rowW, rowH, false, idx});
         if (sel) {
             fillR(ren, listX, ry, rowW, rowH, U(6), ui::kAccent.tint);
             outlineR(ren, listX, ry, rowW, rowH, U(6), U(2), ui::kAccent.line);
@@ -774,6 +824,7 @@ void drawSaveMenu(SDL_Renderer* ren) {
         const int sel = gScreen == Screen::Actions ? gActionCursor : gConfirmCursor;
         for (size_t i = 0; i < items.size(); ++i) {
             const int iw = std::max(U(90), textW(items[i], bs) + U(28));
+            gHits.push_back({x, byy, iw, bh, true, int(i)});
             if (int(i) == sel) {
                 fillR(ren, x, byy, iw, bh, U(6), ui::kAccent.fill);
                 color(ren, ui::kAccent.on);

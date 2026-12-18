@@ -102,6 +102,13 @@ const KeyInfo kKeys[] = {
     {228, "RightCtrl", "Right Ctrl", 97, 0xE01D},
     {229, "RightShift", "Right Shift", 54, 0x0036},
     {230, "RightAlt", "Right Alt", 100, 0xE038},
+    {kMouseLeft, "MouseLeft", "Left Click", 0, 0},
+    {kMouseRight, "MouseRight", "Right Click", 0, 0},
+    {kMouseMiddle, "MouseMiddle", "Middle Click", 0, 0},
+    {kMouseX1, "MouseBack", "Mouse Back", 0, 0},
+    {kMouseX2, "MouseForward", "Mouse Forward", 0, 0},
+    {kWheelUp, "WheelUp", "Wheel Up", 0, 0},
+    {kWheelDown, "WheelDown", "Wheel Down", 0, 0},
 };
 
 } // namespace
@@ -118,13 +125,13 @@ const KeyInfo* keyById(const char* id) {
 }
 const KeyInfo* keyByEvdev(int code) {
     for (const KeyInfo& k : kKeys)
-        if (k.evdev == code) return &k;
+        if (k.evdev && k.evdev == code) return &k;
     return nullptr;
 }
 const KeyInfo* keyByWinScan(int scan, bool extended) {
     const int w = (scan & 0xFF) | (extended ? 0xE000 : 0);
     for (const KeyInfo& k : kKeys)
-        if (k.win == w) return &k;
+        if (k.win && k.win == w) return &k;
     return nullptr;
 }
 const char* keyLabel(int scancode) {
@@ -132,12 +139,12 @@ const char* keyLabel(int scancode) {
     return k ? k->label : "None";
 }
 
-void bindKey(KeyBindings& keys, int action, uint16_t key) {
-    if (action < 0 || action >= kKeyActions) return;
+void bindKey(KeyBindings& keys, int i, uint16_t key) {
+    if (i < 0 || i >= kKeyBindings) return;
     if (key)
         for (uint16_t& k : keys)
-            if (k == key) k = keys[size_t(action)];
-    keys[size_t(action)] = key;
+            if (k == key) k = keys[size_t(i)];
+    keys[size_t(i)] = key;
 }
 
 } // namespace host

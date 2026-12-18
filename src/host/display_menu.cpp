@@ -141,6 +141,22 @@ void back() {
     else gOpen = false;
 }
 
+// Where the last drawing put each row (item -1) and drop-down item, in the renderer's pixels,
+// and the panel: for the mouse.
+struct Hit {
+    SDL_Rect r;
+    int row, item;
+};
+std::vector<Hit> gHits;
+SDL_Rect gPanel{};
+
+const Hit* hitAt(int x, int y) {
+    const SDL_Point p{x, y};
+    for (const Hit& h : gHits)
+        if (SDL_PointInRect(&p, &h.r)) return &h;
+    return nullptr;
+}
+
 void move(int d) {
     if (gList) gItem = (gItem + d + itemCount()) % itemCount();
     else gRow = (gRow + d + kRows) % kRows;
@@ -201,6 +217,44 @@ bool displayMenuEvent(const SDL_Event& e, SDL_Window* win) {
         }
         return true; // the game gets no keys while the menu is open
     }
+    // The mouse: pointing highlights, a click picks (or closes the menu outside it), the right
+    // button goes back, the wheel moves.
+    if (e.type == SDL_MOUSEMOTION) {
+        if (const Hit* h = hitAt(e.motion.x, e.motion.y)) {
+            if (gList && h->item >= 0) gItem = h->item;
+            else if (!gList && h->item < 0) gRow = h->row;
+        }
+        return true;
+    }
+    if (e.type == SDL_MOUSEBUTTONDOWN) {
+        if (e.button.button == SDL_BUTTON_RIGHT) {
+            back();
+        } else if (e.button.button == SDL_BUTTON_LEFT) {
+            const SDL_Point p{e.button.x, e.button.y};
+            if (const Hit* h = hitAt(p.x, p.y)) {
+                if (h->item >= 0) {
+                    gItem = h->item;
+                    pick(win);
+                } else if (gList && h->row == gRow) {
+                    gList = false; // its value box again: close the drop-down
+                } else {
+                    gList = false;
+                    gRow = h->row;
+                    select(win);
+                }
+            } else if (gList) {
+                gList = false;
+            } else if (!SDL_PointInRect(&p, &gPanel)) {
+                gOpen = false;
+            }
+        }
+        return true;
+    }
+    if (e.type == SDL_MOUSEWHEEL) {
+        if (e.wheel.y) move(e.wheel.y > 0 ? -1 : 1);
+        return true;
+    }
+    if (e.type == SDL_MOUSEBUTTONUP) return true;
     if (e.type == SDL_CONTROLLERBUTTONDOWN) {
         switch (e.cbutton.button) {
         case SDL_CONTROLLER_BUTTON_DPAD_UP: move(-1); break;
@@ -254,6 +308,8 @@ void drawDisplayMenu(SDL_Renderer* ren) {
     const int listH = kRows * (rowH + gap) - gap + (listRows ? listRows * itemH + gap : 0);
     const int panelH = headH + pad + listH + pad + noteH + hintH;
     const int x0 = (w - panelW) / 2, y0 = (h - panelH) / 2;
+    gHits.clear();
+    gPanel = {x0, y0, panelW, panelH};
 
     // Panel and header.
     fillR(ren, x0, y0, panelW, panelH, U(10), 16, 16, 22, 242);
@@ -272,6 +328,7 @@ void drawDisplayMenu(SDL_Renderer* ren) {
     int y = y0 + headH + pad;
     for (int r = 0; r < kRows; ++r) {
         const bool sel = r == gRow;
+        gHits.push_back({{rx, y, rw, rowH}, r, -1});
         if (sel) {
             fillR(ren, rx, y, rw, rowH, U(6), ui::kAccent.tint);
             outlineR(ren, rx, y, rw, rowH, U(6), U(2), ui::kAccent.line);
@@ -310,6 +367,7 @@ void drawDisplayMenu(SDL_Renderer* ren) {
         outlineR(ren, boxX, y - gap, boxW, listRows * itemH + U(2), U(5), U(1), ui::kAccent.line);
         for (int i = 0; i < listRows; ++i) {
             const int iy = y - gap + U(1) + i * itemH;
+            gHits.insert(gHits.begin(), Hit{{boxX, iy, boxW, itemH}, r, i}); // over the rows under it
             if (i == gItem) {
                 fillR(ren, boxX + U(1), iy, boxW - U(2), itemH, U(4), ui::kAccent.fill);
                 color(ren, ui::kAccent.on);
