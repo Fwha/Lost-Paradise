@@ -91,6 +91,21 @@ int main(int argc, char** argv) {
     // 1 ms sleeps: Windows' default timer tick is 15.6 ms, too coarse for the audio grains
     // (about 5 ms each) and the frame pacing, which sleep until a deadline.
     timeBeginPeriod(1);
+    // The game runs on this thread, and PS4 code touches stack pages out of order (no stack
+    // probes) while Windows only grows a stack page by page: the whole stack is committed here.
+    // The executable's default commit is small (CMakeLists.txt), since every other thread, the
+    // driver's and SDL's included, gets it too: 32 MB each came to over 3 GB (issue #194).
+    {
+        MEMORY_BASIC_INFORMATION mbi{};
+        VirtualQuery(&mbi, &mbi, sizeof mbi); // the stack's reservation starts at AllocationBase
+        const ULONG_PTR low = reinterpret_cast<ULONG_PTR>(mbi.AllocationBase);
+        // Below the current frame only: the pages above are in use (and committed) already.
+        const ULONG_PTR top = (reinterpret_cast<ULONG_PTR>(&mbi) & ~ULONG_PTR(0xFFF)) - 0x1000;
+        DWORD old;
+        if (top > low && (!VirtualAlloc(reinterpret_cast<void*>(low), top - low, MEM_COMMIT, PAGE_READWRITE) ||
+                          !VirtualProtect(reinterpret_cast<void*>(low), top - low, PAGE_READWRITE, &old)))
+            std::fprintf(stderr, "[host] cannot commit the main thread's stack: error %lu\n", GetLastError());
+    }
 #endif
     host::profile::avoidRecorderCore(); // inherited by every thread started from here
     host::profile::start();
