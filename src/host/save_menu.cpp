@@ -1,5 +1,6 @@
 #include "common/compat.h"
 #include "host/save_menu.h"
+#include "host/window.h"
 
 #include "common/ui_palette.h"
 
@@ -588,7 +589,7 @@ bool saveMenuEvent(const SDL_Event& e) {
     if (!gOpen) return false;
     std::lock_guard lock(gM);
     if (e.type == SDL_KEYDOWN) {
-        switch (e.key.keysym.scancode) {
+        switch (menuScancode(e.key.keysym.scancode)) {
         case SDL_SCANCODE_UP: case SDL_SCANCODE_W: move(-1); break;
         case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: move(1); break;
         case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: if (gScreen != Screen::List) move(-1); break;

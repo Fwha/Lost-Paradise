@@ -3,6 +3,8 @@
 // the launcher can share it.
 #pragma once
 
+#include "common/keys.h"
+
 #include <cstdint>
 #include <string>
 
@@ -122,6 +124,7 @@ struct DisplaySettings {
     bool nativeRenderer = true;
     int volume = kVolumeDefault; // percent, one of kVolumeChoices
     Speakers speakers = Speakers::Stereo;
+    KeyBindings keys = kDefaultKeys; // the keyboard's controls (common/keys.h)
 };
 
 constexpr const char* kSettingsFile = "lpn-display.ini";

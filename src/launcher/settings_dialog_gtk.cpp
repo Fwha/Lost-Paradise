@@ -6,6 +6,7 @@
 
 #include <dlfcn.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 
@@ -53,6 +54,8 @@ using gboolean = int;
     X(void, gtk_combo_box_set_active, (W, int))                                                            \
     X(int, gtk_combo_box_get_active, (W))                                                                  \
     X(W, gtk_check_button_new_with_label, (const char*))                                                   \
+    X(W, gtk_button_new_with_label, (const char*))                                                         \
+    X(void, gtk_button_set_label, (W, const char*))                                                   \
     X(void, gtk_toggle_button_set_active, (W, gboolean))                                                   \
     X(gboolean, gtk_toggle_button_get_active, (W))                                                         \
     X(W, gtk_image_new_from_pixbuf, (W))                                                                   \
@@ -119,10 +122,62 @@ struct Row {
     const Tab* tab = nullptr;
 };
 
+// The Keyboard tab: a button per action showing its key, and one to clear it.
+struct KeyRow {
+    int action;
+    W button, clear;
+};
+
 struct Rows {
     const Gtk* g;
     std::vector<Row> rows;
+    std::vector<KeyRow> keyRows;
+    host::KeyBindings keys{};
+    int waiting = -1; // the action whose button waits for a key, or -1
 };
+
+void showKeys(const Rows& rs) {
+    for (const KeyRow& k : rs.keyRows)
+        rs.g->gtk_button_set_label(k.button, k.action == rs.waiting ? "Press a key..."
+                                                                     : host::keyLabel(rs.keys[size_t(k.action)]));
+}
+void onKeyClicked(W button, void* rows) {
+    Rows& rs = *static_cast<Rows*>(rows);
+    for (const KeyRow& k : rs.keyRows)
+        if (k.button == button) rs.waiting = rs.waiting == k.action ? -1 : k.action;
+    showKeys(rs);
+}
+void onClearClicked(W button, void* rows) {
+    Rows& rs = *static_cast<Rows*>(rows);
+    for (const KeyRow& k : rs.keyRows)
+        if (k.clear == button) rs.keys[size_t(k.action)] = 0;
+    rs.waiting = -1;
+    showKeys(rs);
+}
+// GdkEventKey, as GTK 3 lays it out.
+struct KeyEvent {
+    int type;
+    W window;
+    signed char sendEvent;
+    uint32_t time;
+    unsigned state, keyval;
+    int length;
+    char* string;
+    uint16_t hardwareKeycode; // X11 and Wayland: the evdev code + 8
+};
+// While a button waits, the next key is its: taken before the window sees it (so Esc, Enter or
+// Space binds rather than closing the window or pressing a button). A key that cannot be bound
+// is swallowed and the button keeps waiting.
+gboolean onKeyPress(W, KeyEvent* e, void* rows) {
+    Rows& rs = *static_cast<Rows*>(rows);
+    if (rs.waiting < 0) return false;
+    if (const host::KeyInfo* k = host::keyByEvdev(int(e->hardwareKeycode) - 8)) {
+        host::bindKey(rs.keys, rs.waiting, k->scancode);
+        rs.waiting = -1;
+        showKeys(rs);
+    }
+    return true;
+}
 
 // Greys out each row whose `needs` row is at its first choice (Off), or with needsOff at another.
 void updateEnabled(const Rows& rs) {
@@ -208,6 +263,29 @@ Result show(host::DisplaySettings& s, void*, const Image& art, const std::functi
         g.gtk_widget_set_margin_bottom(page, 12);
         g.gtk_box_pack_start(page, grid, false, false, 0);
         int y = 0;
+        if (t.keys) {
+            g.gtk_grid_set_row_spacing(grid, 4);
+            g.gtk_grid_set_column_spacing(grid, 8);
+            for (int a = 0; a < host::kKeyActions; ++a) {
+                const int col = a < kKeyRows ? 0 : 4, row = a < kKeyRows ? a : a - kKeyRows;
+                W label = g.gtk_label_new(host::kKeyActionNames[a]);
+                g.gtk_label_set_xalign(label, 0);
+                g.gtk_widget_set_size_request(label, 92, -1);
+                g.gtk_grid_attach(grid, label, col, row, 1, 1);
+                W button = g.gtk_button_new_with_label("");
+                g.gtk_widget_set_size_request(button, 112, -1);
+                g.gtk_grid_attach(grid, button, col + 1, row, 1, 1);
+                W clear = g.gtk_button_new_with_label("Clear");
+                g.gtk_grid_attach(grid, clear, col + 2, row, 1, 1);
+                if (col == 0) { // a gap between the columns
+                    W gap = g.gtk_label_new("");
+                    g.gtk_widget_set_size_request(gap, 10, -1);
+                    g.gtk_grid_attach(grid, gap, 3, row, 1, 1);
+                }
+                rs.keyRows.push_back({a, button, clear});
+            }
+            y = kKeyRows;
+        }
         for (const Option& o : t.options) {
             W control, label = nullptr;
             if (o.checkbox()) {
@@ -228,9 +306,11 @@ Result show(host::DisplaySettings& s, void*, const Image& art, const std::functi
             ++y;
         }
         // Keep the label column as wide on every tab, so the controls line up between them.
-        W spacer = g.gtk_label_new("");
-        g.gtk_widget_set_size_request(spacer, 170, -1);
-        g.gtk_grid_attach(grid, spacer, 0, y, 1, 1);
+        if (!t.keys) {
+            W spacer = g.gtk_label_new("");
+            g.gtk_widget_set_size_request(spacer, 170, -1);
+            g.gtk_grid_attach(grid, spacer, 0, y, 1, 1);
+        }
         if (const std::string note = tabNote(t); !note.empty()) {
             W label = g.gtk_label_new(note.c_str());
             g.gtk_label_set_xalign(label, 0);
@@ -252,6 +332,13 @@ Result show(host::DisplaySettings& s, void*, const Image& art, const std::functi
         g.g_signal_connect_data(r.control, r.option->checkbox() ? "toggled" : "changed",
                                 reinterpret_cast<void (*)()>(&onChanged), &rs, nullptr, 0);
     updateEnabled(rs);
+    rs.keys = s.keys;
+    for (const KeyRow& k : rs.keyRows) {
+        g.g_signal_connect_data(k.button, "clicked", reinterpret_cast<void (*)()>(&onKeyClicked), &rs, nullptr, 0);
+        g.g_signal_connect_data(k.clear, "clicked", reinterpret_cast<void (*)()>(&onClearClicked), &rs, nullptr, 0);
+    }
+    showKeys(rs);
+    g.g_signal_connect_data(dialog, "key-press-event", reinterpret_cast<void (*)()>(&onKeyPress), &rs, nullptr, 0);
 
     int response = 0;
     g.g_signal_connect_data(dialog, "response", reinterpret_cast<void (*)()>(&onResponse), &response, nullptr, 0);
@@ -268,6 +355,8 @@ Result show(host::DisplaySettings& s, void*, const Image& art, const std::functi
             response = 0;
             const host::DisplaySettings d{};
             for (const Row& r : rows) fill(g, r, d);
+            rs.keys = d.keys, rs.waiting = -1;
+            showKeys(rs);
         }
         if (response == kOk || response == kCancel || response == kDeleteEvent) break;
         if (idle) idle();
@@ -278,6 +367,7 @@ Result show(host::DisplaySettings& s, void*, const Image& art, const std::functi
                                                : g.gtk_combo_box_get_active(r.control);
             if (v >= 0) r.option->set(s, v);
         }
+    if (response == kOk) s.keys = rs.keys;
     gLastTab = g.gtk_notebook_get_current_page(notebook);
     g.gtk_widget_destroy(dialog);
     while (g.gtk_events_pending()) g.gtk_main_iteration_do(false);

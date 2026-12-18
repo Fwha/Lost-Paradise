@@ -8,6 +8,7 @@
 #include "host/rounded.h"
 #include "host/save_menu.h"
 #include "host/videoout.h"
+#include "host/window.h"
 
 #include <algorithm>
 #include <atomic>
@@ -187,7 +188,7 @@ bool displayMenuEvent(const SDL_Event& e, SDL_Window* win) {
     if (!gOpen) return false;
     std::lock_guard lock(gM);
     if (e.type == SDL_KEYDOWN) {
-        switch (e.key.keysym.scancode) {
+        switch (menuScancode(e.key.keysym.scancode)) {
         case SDL_SCANCODE_UP: case SDL_SCANCODE_W: move(-1); break;
         case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: move(1); break;
         case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE:

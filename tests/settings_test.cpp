@@ -111,6 +111,24 @@ int main() {
     CHECK_EQ(t.geometryQuality, host::GeometryQuality::Low);
     CHECK_EQ(t.lodScale, 3);
 
+    // Keyboard controls: the old keys unless the file says otherwise; binding a key in use swaps
+    // it with the control's old key; none and the swap survive the round trip.
+    CHECK_EQ(readText(ini, "").keys == host::kDefaultKeys, true);
+    s = host::DisplaySettings{};
+    host::bindKey(s.keys, int(host::KeyAction::Cross), host::keyById("W")->scancode);
+    CHECK_EQ(s.keys[size_t(host::KeyAction::MoveUp)], host::keyById("Enter")->scancode);
+    s.keys[size_t(host::KeyAction::Circle)] = 0;
+    s.keys[size_t(host::KeyAction::L3)] = host::keyById("LeftShift")->scancode;
+    CHECK_EQ(host::writeSettings(ini.string(), s), true);
+    t = host::DisplaySettings{};
+    host::readSettings(ini.string(), t);
+    CHECK_EQ(t.keys == s.keys, true);
+    CHECK_EQ(readText(ini, "key_r3 = Space\nkey_cross = nonsense\n").keys[size_t(host::KeyAction::R3)],
+             host::keyById("Space")->scancode);
+    CHECK_EQ(readText(ini, "key_cross = nonsense\n").keys[size_t(host::KeyAction::Cross)],
+             host::keyById("Enter")->scancode);
+    CHECK_EQ(host::keyByWinScan(0x48, true)->scancode, host::keyByEvdev(103)->scancode); // Up
+
     fs::remove(ini);
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

@@ -173,34 +173,42 @@ void mouseShake(PadState& p, float dt) {
     p.angularVelocity[0] += moved[1] * kRadPerPixel / dt; // up and down: pitch
 }
 
-// Keyboard: arrows = d-pad, WASD = left stick, IJKL = right stick, Enter = Cross,
-// Backspace = Circle, Z = Square, X = Triangle, Q/E = L1/R1, 1/3 = L2/R2, Esc = Options.
+// Keyboard: the keys set in the launcher's Settings (Keyboard tab; common/keys.h). By default
+// arrows = d-pad, WASD = left stick, IJKL = right stick, Enter = Cross, Backspace = Circle,
+// Z = Square, X = Triangle, Q/E = L1/R1, 1/3 = L2/R2, Esc = Options, Tab = Touch Pad.
 void pollPad(SDL_GameController* gc) {
     const Uint8* k = SDL_GetKeyboardState(nullptr);
+    const KeyBindings& keys = displaySettings().keys;
+    auto held = [&](KeyAction a) {
+        const uint16_t sc = keys[size_t(a)];
+        return sc != 0 && sc < SDL_NUM_SCANCODES && k[sc] != 0;
+    };
     PadState p;
     auto bit = [&](bool on, uint32_t b) { if (on) p.buttons |= b; };
-    bit(k[SDL_SCANCODE_UP], kUp);
-    bit(k[SDL_SCANCODE_DOWN], kDown);
-    bit(k[SDL_SCANCODE_LEFT], kLeft);
-    bit(k[SDL_SCANCODE_RIGHT], kRight);
-    bit(k[SDL_SCANCODE_RETURN], kCross);
-    bit(k[SDL_SCANCODE_BACKSPACE], kCircle);
-    bit(k[SDL_SCANCODE_Z], kSquare);
-    bit(k[SDL_SCANCODE_X], kTriangle);
-    bit(k[SDL_SCANCODE_Q], kL1);
-    bit(k[SDL_SCANCODE_E], kR1);
-    bit(k[SDL_SCANCODE_ESCAPE], kOptions);
-    bit(k[SDL_SCANCODE_TAB], kTouchPad);
-    if (k[SDL_SCANCODE_1]) p.buttons |= kL2, p.l2 = 0xFF;
-    if (k[SDL_SCANCODE_3]) p.buttons |= kR2, p.r2 = 0xFF;
-    if (k[SDL_SCANCODE_A]) p.lx = 0x00;
-    if (k[SDL_SCANCODE_D]) p.lx = 0xFF;
-    if (k[SDL_SCANCODE_W]) p.ly = 0x00;
-    if (k[SDL_SCANCODE_S]) p.ly = 0xFF;
-    if (k[SDL_SCANCODE_J]) p.rx = 0x00;
-    if (k[SDL_SCANCODE_L]) p.rx = 0xFF;
-    if (k[SDL_SCANCODE_I]) p.ry = 0x00;
-    if (k[SDL_SCANCODE_K]) p.ry = 0xFF;
+    bit(held(KeyAction::DpadUp), kUp);
+    bit(held(KeyAction::DpadDown), kDown);
+    bit(held(KeyAction::DpadLeft), kLeft);
+    bit(held(KeyAction::DpadRight), kRight);
+    bit(held(KeyAction::Cross), kCross);
+    bit(held(KeyAction::Circle), kCircle);
+    bit(held(KeyAction::Square), kSquare);
+    bit(held(KeyAction::Triangle), kTriangle);
+    bit(held(KeyAction::L1), kL1);
+    bit(held(KeyAction::R1), kR1);
+    bit(held(KeyAction::L3), kL3);
+    bit(held(KeyAction::R3), kR3);
+    bit(held(KeyAction::Options), kOptions);
+    bit(held(KeyAction::TouchPad), kTouchPad);
+    if (held(KeyAction::L2)) p.buttons |= kL2, p.l2 = 0xFF;
+    if (held(KeyAction::R2)) p.buttons |= kR2, p.r2 = 0xFF;
+    if (held(KeyAction::MoveLeft)) p.lx = 0x00;
+    if (held(KeyAction::MoveRight)) p.lx = 0xFF;
+    if (held(KeyAction::MoveUp)) p.ly = 0x00;
+    if (held(KeyAction::MoveDown)) p.ly = 0xFF;
+    if (held(KeyAction::CameraLeft)) p.rx = 0x00;
+    if (held(KeyAction::CameraRight)) p.rx = 0xFF;
+    if (held(KeyAction::CameraUp)) p.ry = 0x00;
+    if (held(KeyAction::CameraDown)) p.ry = 0xFF;
 
     if (gc) {
         auto btn = [&](SDL_GameControllerButton b, uint32_t ps) { bit(SDL_GameControllerGetButton(gc, b), ps); };
@@ -282,7 +290,7 @@ void presenterThread() {
             }
             if (render::WarmupProgress w; render::warmupProgress(w)) { // the startup compile's screen
                 const bool key = e.type == SDL_KEYDOWN && !e.key.repeat &&
-                                 (e.key.keysym.scancode == SDL_SCANCODE_ESCAPE || e.key.keysym.scancode == SDL_SCANCODE_RETURN);
+                                 (e.key.keysym.scancode == SDL_SCANCODE_ESCAPE || menuScancode(e.key.keysym.scancode) == SDL_SCANCODE_RETURN);
                 const bool pad = e.type == SDL_CONTROLLERBUTTONDOWN &&
                                  (e.cbutton.button == SDL_CONTROLLER_BUTTON_A || e.cbutton.button == SDL_CONTROLLER_BUTTON_B ||
                                   e.cbutton.button == SDL_CONTROLLER_BUTTON_START);
@@ -361,6 +369,26 @@ void presenterThread() {
 #endif
 
 } // namespace
+
+#ifdef LPN_HAVE_SDL2
+int menuScancode(int scancode) {
+    const KeyBindings& keys = displaySettings().keys;
+    for (int a = 0; a < kKeyActions; ++a) {
+        if (keys[size_t(a)] != scancode) continue;
+        switch (KeyAction(a)) {
+        case KeyAction::MoveUp: case KeyAction::DpadUp: return SDL_SCANCODE_UP;
+        case KeyAction::MoveDown: case KeyAction::DpadDown: return SDL_SCANCODE_DOWN;
+        case KeyAction::MoveLeft: case KeyAction::DpadLeft: return SDL_SCANCODE_LEFT;
+        case KeyAction::MoveRight: case KeyAction::DpadRight: return SDL_SCANCODE_RIGHT;
+        case KeyAction::Cross: return SDL_SCANCODE_RETURN;
+        case KeyAction::Circle: return SDL_SCANCODE_BACKSPACE;
+        case KeyAction::Square: return SDL_SCANCODE_Z;
+        default: return scancode;
+        }
+    }
+    return scancode;
+}
+#endif
 
 void startPresenter(bool headless) {
 #ifdef LPN_HAVE_SDL2

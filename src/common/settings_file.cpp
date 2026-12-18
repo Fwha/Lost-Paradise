@@ -138,6 +138,12 @@ void readSettings(const std::string& path, DisplaySettings& s) {
         } else if (!std::strcmp(key, "speakers")) {
             for (int i = 0; i < kSpeakerChoices; ++i)
                 if (!std::strcmp(value, kSpeakerKeys[i])) s.speakers = Speakers(i);
+        } else if (!std::strncmp(key, "key_", 4)) {
+            for (int i = 0; i < kKeyActions; ++i)
+                if (!std::strcmp(key + 4, kKeyActionIds[i])) {
+                    if (!std::strcmp(value, "none")) s.keys[size_t(i)] = 0;
+                    else if (const KeyInfo* k = keyById(value)) bindKey(s.keys, i, k->scancode);
+                }
         } else if (!std::strcmp(key, "aspect")) {
             for (int i = 0; i < kAspectChoices; ++i)
                 if (!std::strcmp(value, kAspectKeys[i])) s.aspect = AspectRatio(i);
@@ -174,6 +180,10 @@ bool writeSettings(const std::string& path, const DisplaySettings& s) {
     std::fprintf(f, "renderer = %s\n", s.nativeRenderer ? "native" : "translated");
     std::fprintf(f, "volume = %d\n", s.volume);
     std::fprintf(f, "speakers = %s\n", kSpeakerKeys[int(s.speakers)]);
+    for (int i = 0; i < kKeyActions; ++i) {
+        const KeyInfo* k = keyByScancode(s.keys[size_t(i)]);
+        std::fprintf(f, "key_%s = %s\n", kKeyActionIds[i], k ? k->id : "none");
+    }
     return std::fclose(f) == 0;
 }
 

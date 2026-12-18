@@ -21,6 +21,10 @@ namespace launcher::settings {
 namespace {
 
 constexpr int kDefaultsId = 100, kTabId = 101, kFirstControlId = 200;
+// The Keyboard tab's buttons: a key's at kKeyButtonId + its action, its Clear at kClearButtonId + it.
+constexpr int kKeyButtonId = 2000, kClearButtonId = 2100;
+// Its columns at 96 DPI: the label, the key's button and Clear, the second column kKeyColumnW on.
+constexpr int kKeyLabelW = 104, kKeyButtonW = 110, kClearW = 50, kKeyColumnW = 284;
 // The layout at 96 DPI.
 constexpr int kClientW = 604, kBannerH = 80, kMargin = 10, kMinTabH = 330, kRowH = 28, kLabelW = 180, kControlW = 240;
 constexpr int kButtonW = 130, kButtonH = 26;
@@ -33,7 +37,8 @@ int tabHeight() {
     int h = kMinTabH;
     for (const Tab& t : tabs()) {
         const int note = tabNote(t).empty() ? 0 : kNoteGap + kNoteBottom;
-        h = std::max(h, kRowsTop + int(t.options.size()) * kRowH + note + 4);
+        const int rows = t.keys ? kKeyRows : int(t.options.size());
+        h = std::max(h, kRowsTop + rows * kRowH + note + 4);
     }
     return h;
 }
@@ -50,9 +55,18 @@ struct Row {
     HWND label = nullptr, control = nullptr;
 };
 
+struct KeyRow {
+    int action, tab;
+    HWND label, button, clear;
+};
+
 struct State {
     HWND wnd = nullptr, tabCtl = nullptr;
     std::vector<Row> rows;
+    std::vector<KeyRow> keyRows;
+    host::KeyBindings keys{};
+    int waiting = -1;      // the action whose button waits for a key, or -1
+    bool swallowUp = false; // the bound key's release is kept from the window too
     std::vector<std::pair<int, HWND>> notes; // each tab's note line
     HBRUSH page = nullptr;                   // the tab pages' background, under their labels
     int result = 0;                          // IDOK or IDCANCEL once closed
@@ -84,7 +98,14 @@ void updateEnabled(const State& st) {
     }
 }
 
+void showKeys(const State& st) {
+    for (const KeyRow& k : st.keyRows)
+        SetWindowTextW(k.button, k.action == st.waiting ? L"Press a key..." : wide(host::keyLabel(st.keys[size_t(k.action)])).c_str());
+}
+
 void showTab(State& st, int tab) {
+    for (const KeyRow& k : st.keyRows)
+        for (HWND c : {k.label, k.button, k.clear}) ShowWindow(c, k.tab == tab ? SW_SHOW : SW_HIDE);
     for (const Row& r : st.rows) {
         if (r.label) ShowWindow(r.label, r.tab == tab ? SW_SHOW : SW_HIDE);
         ShowWindow(r.control, r.tab == tab ? SW_SHOW : SW_HIDE);
@@ -107,6 +128,15 @@ LRESULT CALLBACK wndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         else if (LOWORD(wp) == kDefaultsId) {
             for (const Row& r : st->rows) fill(r, host::DisplaySettings{});
             updateEnabled(*st);
+            st->keys = host::DisplaySettings{}.keys, st->waiting = -1;
+            showKeys(*st);
+        } else if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) >= kKeyButtonId && LOWORD(wp) < kKeyButtonId + host::kKeyActions) {
+            const int a = LOWORD(wp) - kKeyButtonId;
+            st->waiting = st->waiting == a ? -1 : a;
+            showKeys(*st);
+        } else if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) >= kClearButtonId && LOWORD(wp) < kClearButtonId + host::kKeyActions) {
+            st->keys[size_t(LOWORD(wp) - kClearButtonId)] = 0, st->waiting = -1;
+            showKeys(*st);
         } else if (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == BN_CLICKED)
             updateEnabled(*st);
         return 0;
@@ -256,6 +286,17 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
         item.pszText = name.data();
         SendMessageW(st.tabCtl, TCM_INSERTITEMW, WPARAM(ti), LPARAM(&item));
         int y = y0;
+        if (t.keys) {
+            for (int a = 0; a < host::kKeyActions; ++a) {
+                const int x = x0 + (a < kKeyRows ? 0 : kKeyColumnW), ky = y0 + (a < kKeyRows ? a : a - kKeyRows) * kRowH;
+                KeyRow k{a, ti, nullptr, nullptr, nullptr};
+                k.label = make(L"STATIC", wide(host::kKeyActionNames[a]), SS_LEFT, x, ky + 4, kKeyLabelW - 6, 20, nextId++);
+                k.button = make(L"BUTTON", L"", WS_TABSTOP | BS_PUSHBUTTON, x + kKeyLabelW, ky, kKeyButtonW, 24, kKeyButtonId + a);
+                k.clear = make(L"BUTTON", L"Clear", WS_TABSTOP | BS_PUSHBUTTON, x + kKeyLabelW + kKeyButtonW + 4, ky, kClearW, 24,
+                               kClearButtonId + a);
+                st.keyRows.push_back(k);
+            }
+        }
         for (const Option& o : t.options) {
             Row r{&o, ti};
             if (o.checkbox()) {
@@ -285,6 +326,8 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
     const int tabCount = int(tabs().size());
     const int first = gLastTab < tabCount ? gLastTab : 0;
     SendMessageW(st.tabCtl, TCM_SETCURSEL, WPARAM(first), 0);
+    st.keys = s.keys;
+    showKeys(st);
     showTab(st, first);
     updateEnabled(st);
 
@@ -301,6 +344,22 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
                 PostQuitMessage(int(m.wParam));
                 st.result = IDCANCEL;
                 break;
+            }
+            // While a key's button waits, the next key pressed is its, kept from the window (so Esc,
+            // Enter, Space or Alt binds rather than closing it, pressing a button or opening its
+            // menu). A key that cannot be bound is swallowed and the button keeps waiting.
+            if (st.waiting >= 0 && (m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN)) {
+                if (const host::KeyInfo* k = host::keyByWinScan(int((m.lParam >> 16) & 0xFF), (m.lParam >> 24) & 1)) {
+                    host::bindKey(st.keys, st.waiting, k->scancode);
+                    st.waiting = -1;
+                    st.swallowUp = true;
+                    showKeys(st);
+                }
+                continue;
+            }
+            if (st.swallowUp && (m.message == WM_KEYUP || m.message == WM_SYSKEYUP)) {
+                st.swallowUp = false;
+                continue;
             }
             // Ctrl+Tab and Ctrl+Shift+Tab change tabs, as in the system's own dialogs.
             if (m.message == WM_KEYDOWN && m.wParam == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000)) {
@@ -323,6 +382,7 @@ Result show(host::DisplaySettings& s, void* parent, const Image& art, const std:
                                                : int(SendMessageW(r.control, CB_GETCURSEL, 0, 0));
             if (v >= 0) r.option->set(s, v);
         }
+    if (st.result == IDOK) s.keys = st.keys;
     gLastTab = int(SendMessageW(st.tabCtl, TCM_GETCURSEL, 0, 0));
     // Give the launcher's window back its input before this one goes, so it is the one activated.
     if (owner) EnableWindow(owner, TRUE);

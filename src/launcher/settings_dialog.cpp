@@ -180,6 +180,11 @@ const std::vector<Tab> kTabs = {
           [](const DisplaySettings& s) { return int(s.buttonIcons); },
           [](DisplaySettings& s, int i) { s.buttonIcons = host::ButtonIcons(i); }},
      }},
+    {"Keyboard",
+     {},
+     true,
+     "Click a control, then press the key for it; click it again to stop waiting. A key already in use "
+     "moves to the control's old key. Clear unbinds it."},
     {"Extras",
      {
          {"Skip Intro Logos", "Go straight to the title screen when the game starts.", false, nullptr,
@@ -192,6 +197,7 @@ const std::vector<Tab> kTabs = {
 const std::vector<Tab>& tabs() { return kTabs; }
 
 std::string tabNote(const Tab& t) {
+    if (t.note) return t.note;
     std::vector<const char*> later;
     for (const Option& o : t.options)
         if (o.nextStart) later.push_back(o.label);
