@@ -8,6 +8,7 @@
 // buffers live in Vulkan images keyed by their guest address; a texture whose address
 // matches one samples that image, any other texture is uploaded from guest memory.
 #include "host/gpu/renderer.h"
+#include "host/mem_report.h"
 
 #include "gcn/shader.h"
 #include "host/gpu/dlss.h"
@@ -337,9 +338,16 @@ struct Overlays {
     }
 };
 
+// Bytes of every PageCache's page buffers (in use and spare), for the [mem] lines.
+std::atomic<uint64_t> gPageCacheBytes{0};
+
 class PageCache {
 public:
     explicit PageCache(Overlays& o) : overlays_(o) {}
+    ~PageCache() {
+        const uint64_t n = spare_.size() + std::count_if(pages_.begin(), pages_.end(), [](const auto& p) { return p.second != nullptr; });
+        gPageCacheBytes.fetch_sub(n * kPage, std::memory_order_relaxed);
+    }
     uint64_t reads = 0, readBytes = 0, pagesCopied = 0, fastReads = 0; // LPN_PROFILE: the analysis parts line
     bool read(uint64_t addr, void* dst, size_t size) {
         ++reads, readBytes += size;
@@ -447,6 +455,7 @@ private:
                 spare_.pop_back();
             } else {
                 data = std::make_unique<std::array<uint8_t, kPage>>();
+                gPageCacheBytes.fetch_add(kPage, std::memory_order_relaxed);
             }
             if (!readGuest(page, data->data(), kPage)) spare_.push_back(std::move(data));
             it = pages_.emplace(page, std::move(data)).first;
@@ -3812,9 +3821,11 @@ private:
                 });
             for (auto& t : pool) t.join();
             bootRunning_ = false;
-            if (!names.empty())
+            if (!names.empty()) {
                 std::fprintf(stderr, "[gpu] saved shaders' libraries: %zu shaders in %.1f s (%zu built)\n", names.size(),
                              std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), librariesBuilt_.load());
+                mem_report::now("shader libraries built");
+            }
         }
         // The tables fill while the title menu loads: wait for them to stop growing.
         std::vector<TableShader> shaders;
@@ -3901,6 +3912,7 @@ private:
         std::fprintf(stderr, "[gpu] boot compile: %zu registered shaders in %.1f s (%zu SPIR-V compiled, %zu libraries built, %zu failed)\n",
                      shaders.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), compiled.load(),
                      librariesBuilt_.load() - before, failed.load());
+        mem_report::now("boot compile done");
         bootRunning_ = false;
         bootDone_ = true;
     }
@@ -4022,6 +4034,7 @@ private:
         std::fprintf(stderr, "[gpu] startup compile finished in %.1f s: %zu shaders (%zu compiled), %zu of %zu pipelines\n",
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - warmupStart_).count(),
                      warmupShaders_.load(), compiled_.load(), warmupBuilt_.load(), warmupQueued_.load());
+        mem_report::now("startup compile done");
         warmupAll_ = false;
     }
 
@@ -11174,9 +11187,10 @@ bool bootCompileProgress(size_t& done, size_t& total) { return gRenderer && gRen
 
 int maxAnisotropy() { return gRenderer ? gRenderer->maxAnisotropy() : 16; }
 
-void memoryCounters(uint64_t& images, uint64_t& vramBuffers) {
-    images = vramBuffers = 0;
-    if (gRenderer) gRenderer->memoryCounters(images, vramBuffers);
+void memoryCounters(MemoryCounters& c) {
+    c = {};
+    c.analysisPages = gPageCacheBytes.load(std::memory_order_relaxed);
+    if (gRenderer) gRenderer->memoryCounters(c.images, c.vramBuffers);
 }
 
 void skipWarmup() {

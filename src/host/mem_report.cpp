@@ -104,7 +104,7 @@ std::mutex gMutex;
 
 } // namespace
 
-void now() {
+void now(const char* why) {
     std::lock_guard lock(gMutex);
     Split s;
     if (!measure(s)) return;
@@ -118,13 +118,14 @@ void now() {
     const struct mallinfo2 mi = mallinfo2();
     std::snprintf(extra, sizeof extra, "; malloc %.2f GB in use, %.2f GB free in its pools", gb(mi.uordblks + mi.hblkhd), gb(mi.fordblks));
 #endif
-    uint64_t images = 0, vramBuffers = 0;
-    render::memoryCounters(images, vramBuffers);
+    render::MemoryCounters rc;
+    render::memoryCounters(rc);
     std::fprintf(stderr,
-                 "[mem] t=%.0f %.2f GB: game %.2f GB (direct %.2f of %.2f GB allocated, other %.2f), heap %.2f GB, gpu "
-                 "%.2f GB, files %.2f GB%s; images %.2f GB, vram buffers %.2f GB (in video memory)\n",
-                 profile::seconds(), gb(s.total()), gb(s.direct + s.guest), gb(s.direct), gb(directMemoryAllocated()), gb(s.guest),
-                 gb(s.heap), gb(s.gpu), gb(s.files), extra, gb(images), gb(vramBuffers));
+                 "[mem] t=%.0f%s%s%s %.2f GB: game %.2f GB (direct %.2f of %.2f GB allocated, other %.2f), heap %.2f GB, gpu "
+                 "%.2f GB, files %.2f GB%s; analysis page copies %.2f GB (in the heap); images %.2f GB, vram buffers %.2f GB (in "
+                 "video memory)\n",
+                 profile::seconds(), why ? " (" : "", why ? why : "", why ? ")" : "", gb(s.total()), gb(s.direct + s.guest), gb(s.direct), gb(directMemoryAllocated()), gb(s.guest),
+                 gb(s.heap), gb(s.gpu), gb(s.files), extra, gb(rc.analysisPages), gb(rc.images), gb(rc.vramBuffers));
 }
 
 void start() {

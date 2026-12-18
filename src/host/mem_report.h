@@ -5,6 +5,6 @@
 namespace host::mem_report {
 
 void start(); // the reporting thread
-void now();   // one report from the calling thread
+void now(const char* why = nullptr); // one report from the calling thread, tagged with why
 
 } // namespace host::mem_report

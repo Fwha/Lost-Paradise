@@ -255,6 +255,7 @@ int main(int argc, char** argv) {
     host::startPresenter(headless);
     // The game's shader names, which the native renderer finds its passes by (host/native).
     if (gpu) host::native::indexShaderNames(host::process().gameDir);
+    host::mem_report::now("before the renderer");
     if (gpu) host::render::startRenderer(computeOnly);
     std::atexit(host::printUnimplementedSummary);
 
