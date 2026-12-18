@@ -31,6 +31,11 @@ struct PadState {
 };
 PadState padState();
 
+// A key as the host's own menus (F11, saves) read it: a key bound to a direction (move or d-pad)
+// as that arrow, to Cross as Enter, to Circle as Backspace, to Square as Z; any other as itself.
+// So the menus follow the keyboard controls set in the launcher.
+int menuScancode(int scancode);
+
 // Scripted presses for headless runs: "cross@1800,options@2400" holds each button for 10
 // displayed frames starting at that frame; lsleft/lsright/lsup/lsdown and rsleft/... push a
 // stick fully instead. Returns false on a bad spec.

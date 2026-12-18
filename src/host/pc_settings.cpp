@@ -102,6 +102,22 @@ void volumeChoose(int i) {
     saveDisplaySettings();
 }
 
+int mouseCameraValue() { return displaySettings().mouseCamera ? 1 : 0; }
+void mouseCameraChoose(int i) {
+    displaySettings().mouseCamera = i != 0; // the window thread holds or frees the cursor
+    saveDisplaySettings();
+}
+std::vector<std::string> sensitivityChoices() {
+    std::vector<std::string> out;
+    for (int i = 1; i <= kMouseSensitivityMax; ++i) out.push_back(std::to_string(i));
+    return out;
+}
+int sensitivityValue() { return std::clamp(displaySettings().mouseSensitivity, 1, kMouseSensitivityMax) - 1; }
+void sensitivityChoose(int i) {
+    displaySettings().mouseSensitivity = std::clamp(i + 1, 1, kMouseSensitivityMax);
+    saveDisplaySettings();
+}
+
 } // namespace
 
 // Descriptions stay on one line under the menu (about 90 characters): the game does not wrap them.
@@ -124,6 +140,10 @@ const std::vector<PcSetting>& pcSettings() {
          &anisoChoices, &anisoValue, &anisoChoose},
         {"Master Volume", "How loud the game plays. Above 100% boosts it, with a limiter against distortion.",
          &volumeChoices, &volumeValue, &volumeChoose},
+        {"Mouse Camera", "Turn the camera with the mouse. F11 frees the cursor.", &onOff, &mouseCameraValue,
+         &mouseCameraChoose},
+        {"Mouse Sensitivity", "How far the camera turns as you move the mouse.", &sensitivityChoices, &sensitivityValue,
+         &sensitivityChoose},
         {"Native Renderer", "Draw the passes rebuilt for PC with their own shaders. Off: all as the game's own.", &onOff,
          &nativeValue, &nativeChoose},
     };

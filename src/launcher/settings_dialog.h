@@ -36,7 +36,13 @@ struct Option {
 struct Tab {
     const char* name;
     std::vector<Option> options;
+    // The Keyboard tab: instead of options, a button per host::KeyAction in two columns, showing
+    // its key. Clicking one waits for the next key pressed and binds it (common/keys.h).
+    bool keys = false;
+    const char* note = nullptr; // the line under its rows, before tabNote's own
 };
+// The Keyboard tab's columns: actions [0, kKeyRows) on the left, the rest on the right.
+constexpr int kKeyRows = (host::kKeyActions + 1) / 2;
 
 const std::vector<Tab>& tabs();
 // The line under a tab's rows: which of them take effect at the next start ("" for none).
