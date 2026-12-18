@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -967,7 +968,8 @@ int main(int argc, char** argv) {
     gRen = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!gRen) gRen = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     loadArt(win);
-    SDL_GameController* pad = nullptr;
+    // Every connected controller is open, so a pad plugged in later works too.
+    std::map<SDL_JoystickID, SDL_GameController*> pads;
 
     enum Screen { Main, Settings, Tools, Versions } screen = Main;
     // main: 0 play, 1 settings, 2 update, 3 tools; settings: rows, defaults, back;
@@ -1053,7 +1055,18 @@ int main(int argc, char** argv) {
                 gS = DisplaySettings{};
                 host::readSettings(host::kSettingsFile, gS);
             }
-            else if (e.type == SDL_CONTROLLERDEVICEADDED && !pad) pad = SDL_GameControllerOpen(e.cdevice.which);
+            else if (e.type == SDL_CONTROLLERDEVICEADDED) {
+                if (SDL_GameController* gc = SDL_GameControllerOpen(e.cdevice.which)) {
+                    const SDL_JoystickID id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc));
+                    if (pads.count(id)) SDL_GameControllerClose(gc); // already open: drop the extra reference
+                    else pads[id] = gc;
+                }
+            } else if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
+                if (const auto it = pads.find(e.cdevice.which); it != pads.end()) {
+                    SDL_GameControllerClose(it->second);
+                    pads.erase(it);
+                }
+            }
             else if (gNoGameDialog && e.type != SDL_DROPFILE) {
                 // The dialog takes the input until it is closed: OK, Enter, Escape, A or B.
                 if (e.type == SDL_MOUSEBUTTONDOWN && (e.button.button == SDL_BUTTON_RIGHT || kDialogOk.in(e.button.x, e.button.y)))
@@ -1194,7 +1207,7 @@ int main(int argc, char** argv) {
         gUnpack->progress.cancel = true;
         for (int i = 0; i < 1000 && gUnpack->state == Unpack::Working; ++i) SDL_Delay(10);
     }
-    if (pad) SDL_GameControllerClose(pad);
+    for (const auto& [id, gc] : pads) SDL_GameControllerClose(gc);
     SDL_DestroyRenderer(gRen);
     SDL_DestroyWindow(win);
     SDL_Quit();
