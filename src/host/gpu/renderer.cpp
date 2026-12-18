@@ -8,6 +8,7 @@
 // buffers live in Vulkan images keyed by their guest address; a texture whose address
 // matches one samples that image, any other texture is uploaded from guest memory.
 #include "host/gpu/renderer.h"
+#include "host/mem_report.h"
 
 #include "gcn/shader.h"
 #include "host/gpu/dlss.h"
@@ -337,9 +338,16 @@ struct Overlays {
     }
 };
 
+// Bytes of every PageCache's page buffers (in use and spare), for the [mem] lines.
+std::atomic<uint64_t> gPageCacheBytes{0};
+
 class PageCache {
 public:
     explicit PageCache(Overlays& o) : overlays_(o) {}
+    ~PageCache() {
+        const uint64_t n = spare_.size() + std::count_if(pages_.begin(), pages_.end(), [](const auto& p) { return p.second != nullptr; });
+        gPageCacheBytes.fetch_sub(n * kPage, std::memory_order_relaxed);
+    }
     uint64_t reads = 0, readBytes = 0, pagesCopied = 0, fastReads = 0; // LPN_PROFILE: the analysis parts line
     bool read(uint64_t addr, void* dst, size_t size) {
         ++reads, readBytes += size;
@@ -447,6 +455,7 @@ private:
                 spare_.pop_back();
             } else {
                 data = std::make_unique<std::array<uint8_t, kPage>>();
+                gPageCacheBytes.fetch_add(kPage, std::memory_order_relaxed);
             }
             if (!readGuest(page, data->data(), kPage)) spare_.push_back(std::move(data));
             it = pages_.emplace(page, std::move(data)).first;
@@ -1546,7 +1555,7 @@ public:
         if (raceCheck_) std::fprintf(stderr, " races %" PRIu64 "/%" PRIu64, raceChanged_.load(), raceChecked_.exchange(0));
         std::fprintf(stderr, " (ms/frame); %.0f draws (%.0f fast), %.0f analysis hits (%.0f repeats), %.0f analyses, %.0f tex checks, %.1f uploads (%.1f MB), %.1f flushes, %.0f render passes, %.0f barriers per frame, %" PRIu64 " pipelines made, %" PRIu64 " blended draws skipped for one; VRAM buffers %.0f MB, %.1f copies (%.2f MB) per frame; %.0f image lookups missed, %.1f image changes; %.0f buffers resolved ahead\n",
                      R().prof_.calls / n, R().prof_.fastDraws / n, R().prof_.analysisHits / n, R().prof_.repeats / n, R().prof_.analyses / n, R().prof_.texChecks / n, R().prof_.texUploads / n, R().prof_.texBytes / n / 1e6, R().prof_.flushes / n, R().prof_.passes / n,
-                     R().prof_.barriers / n, R().prof_.pipelinesMade, R().prof_.pipelineWaits, vramBytes_ / 1e6, R().prof_.vramCopies / n,
+                     R().prof_.barriers / n, R().prof_.pipelinesMade, R().prof_.pipelineWaits, vramBytes_.load(std::memory_order_relaxed) / 1e6, R().prof_.vramCopies / n,
                      R().prof_.vramCopyBytes / n / 1e6, R().prof_.imageMisses / n, R().prof_.imageGens / n, R().prof_.resolvedAhead / n);
         std::fprintf(stderr, "[prof] t=%.1f launches not repeating the last: other shader %.0f, new submission %.0f, user data %.0f, other %.0f per frame; user data words differing:",
                      profile::seconds(), R().prof_.missWhy[0] / n, R().prof_.missWhy[1] / n, R().prof_.missWhy[2] / n, R().prof_.missWhy[3] / n);
@@ -3812,9 +3821,11 @@ private:
                 });
             for (auto& t : pool) t.join();
             bootRunning_ = false;
-            if (!names.empty())
+            if (!names.empty()) {
                 std::fprintf(stderr, "[gpu] saved shaders' libraries: %zu shaders in %.1f s (%zu built)\n", names.size(),
                              std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), librariesBuilt_.load());
+                mem_report::now("shader libraries built");
+            }
         }
         // The tables fill while the title menu loads: wait for them to stop growing.
         std::vector<TableShader> shaders;
@@ -3901,6 +3912,7 @@ private:
         std::fprintf(stderr, "[gpu] boot compile: %zu registered shaders in %.1f s (%zu SPIR-V compiled, %zu libraries built, %zu failed)\n",
                      shaders.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), compiled.load(),
                      librariesBuilt_.load() - before, failed.load());
+        mem_report::now("boot compile done");
         bootRunning_ = false;
         bootDone_ = true;
     }
@@ -3978,6 +3990,11 @@ private:
     }
 
   public:
+    // For the [mem] lines: read without the locks, so a value can lag a little.
+    void memoryCounters(uint64_t& images, uint64_t& vramBuffers) const {
+        images = imageBytes_.load(std::memory_order_relaxed);
+        vramBuffers = vramBytes_.load(std::memory_order_relaxed);
+    }
     int maxAnisotropy() {
         VkPhysicalDeviceFeatures f{};
         vkGetPhysicalDeviceFeatures(vk_.phys, &f);
@@ -4017,6 +4034,7 @@ private:
         std::fprintf(stderr, "[gpu] startup compile finished in %.1f s: %zu shaders (%zu compiled), %zu of %zu pipelines\n",
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - warmupStart_).count(),
                      warmupShaders_.load(), compiled_.load(), warmupBuilt_.load(), warmupQueued_.load());
+        mem_report::now("startup compile done");
         warmupAll_ = false;
     }
 
@@ -7682,7 +7700,8 @@ void main() {
     static size_t vramHitIndex(uint64_t base, uint64_t size) { return (base / 64 ^ size * 0x9E3779B97F4A7C15ull >> 40) % kVramHits; }
     std::multimap<uint64_t, VramBuffer*> vramByBase_; // for overlap queries
     std::map<uint64_t, uint64_t> gpuWrittenRanges_;  // [start, end), merged
-    uint64_t vramBytes_ = 0, vramCount_ = 0;
+    std::atomic<uint64_t> vramBytes_{0}; // read by the [mem] lines without the lock
+    uint64_t vramCount_ = 0;
     std::unordered_map<std::pair<uint64_t, uint64_t>, uint64_t, PairHash> vramCandidates_; // first seen in frame
     std::mutex candMutex_; // vramCandidates_ among recorder threads holding m_ shared
 
@@ -11167,6 +11186,12 @@ bool warmupProgress(WarmupProgress& p) { return gRenderer && gRenderer->warmupPr
 bool bootCompileProgress(size_t& done, size_t& total) { return gRenderer && gRenderer->bootProgress(done, total); }
 
 int maxAnisotropy() { return gRenderer ? gRenderer->maxAnisotropy() : 16; }
+
+void memoryCounters(MemoryCounters& c) {
+    c = {};
+    c.analysisPages = gPageCacheBytes.load(std::memory_order_relaxed);
+    if (gRenderer) gRenderer->memoryCounters(c.images, c.vramBuffers);
+}
 
 void skipWarmup() {
     if (gRenderer) gRenderer->skipWarmup();

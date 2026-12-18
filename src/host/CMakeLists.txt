@@ -18,6 +18,7 @@ add_executable(lpn-host
     equeue.cpp
     pm4.cpp
     profile.cpp
+    mem_report.cpp
     coverage.cpp
     combo_trace.cpp
     input_history.cpp
@@ -69,12 +70,15 @@ target_include_directories(lpn-host SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/extern
 # nanosvg (zlib, external/nanosvg) draws the controller button icons (pad_glyphs.cpp).
 target_include_directories(lpn-host SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/external/nanosvg")
 if(WIN32)
-    # The game runs on the main thread: a big stack, all committed, since PS4 code touches
-    # stack pages out of order (no stack probes) and Windows only grows the stack in sequence.
-    target_link_options(lpn-host PRIVATE -Xlinker --stack -Xlinker 0x2000000,0x2000000)
+    # The game runs on the main thread: a big stack (32 MB), which main() commits in full, since
+    # PS4 code touches stack pages out of order (no stack probes) and Windows only grows the stack
+    # in sequence. The commit here stays small: it is every thread's default, and 32 MB for each of
+    # the host's and the driver's ~100 threads came to over 3 GB (issue #194). Guest threads ask
+    # for their own stack size (hle_pthread.cpp), which is committed in full.
+    target_link_options(lpn-host PRIVATE -Xlinker --stack -Xlinker 0x2000000,0x10000)
     # Keeps Windows' own allocations low, out of the guest range (8 GiB to 1 TiB, mman_win.cpp).
     target_link_options(lpn-host PRIVATE -Wl,--disable-high-entropy-va)
-    target_link_libraries(lpn-host PRIVATE winmm)
+    target_link_libraries(lpn-host PRIVATE winmm psapi)
 else()
     # The guest TLS slot must sit at a fixed offset from %fs, which the initial-exec model gives.
     target_compile_options(lpn-host PRIVATE -ftls-model=initial-exec)
