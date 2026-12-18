@@ -844,7 +844,7 @@ public:
                                       &b.ringMemory, &b.ringPtr);
             if (!b.ring) return false;
         }
-        if (getenv("LPN_PROFILE")) { // GPU time per batch, from timestamps at its start and end
+        if (getenv("LPN_PROFILE") || timingSlowMs_) { // GPU time per batch, from timestamps at its start and end
             VkPhysicalDeviceProperties props;
             vkGetPhysicalDeviceProperties(vk_.phys, &props);
             gpuTickNs_ = props.limits.timestampPeriod;
@@ -1218,8 +1218,11 @@ public:
             rec([c = R().cmd_, q = timing_, i = uint32_t(timingMeta_.size() + 1)] {
                 vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, q, i);
             });
-            timingMeta_.push_back({drawIndex_, shaderAddress(r, d.kind == DrawCall::kDispatch ? reg::kPgmLoCs : reg::kPgmLoPs),
-                                   d.kind == DrawCall::kDispatch, R().prof_.passes != passesBefore, d.count});
+            TimingMeta m{drawIndex_, shaderAddress(r, d.kind == DrawCall::kDispatch ? reg::kPgmLoCs : reg::kPgmLoPs),
+                         d.kind == DrawCall::kDispatch, R().prof_.passes != passesBefore, d.count};
+            if (native && a.psm && a.psm->nativePass) m.native = a.psm->nativePass->name();
+            if (d.kind != DrawCall::kDispatch && R().pass_.open) m.width = R().pass_.width, m.height = R().pass_.height;
+            timingMeta_.push_back(m);
         }
         if (++R().drawsSinceHandOff_ >= 32) handOff(); // the command thread trails by a few draws
         if (flushDraws_ && R().recording_ && ++R().drawsSinceFlush_ >= flushDraws_) flush();
@@ -1423,6 +1426,7 @@ public:
         if (R().prof_.on && std::chrono::steady_clock::now() - R().prof_.windowStart >= std::chrono::seconds(1)) reportProfile();
         if (frame_ % 300 == 0) std::erase_if(vramCandidates_, [&](const auto& c) { return c.second + 60 < frame_; });
         if (frame_ == timingFrame_ + 1) reportTiming();
+        checkSlowGpuFrame();
         if (frame_ == timingFrame_) startTiming();
         drawIndex_ = 0;
     }
@@ -1454,8 +1458,35 @@ public:
         bool dispatch, newPass;
         uint32_t count;
         bool batchStart = false; // not a draw: the start of a batch, after the GPU idled for it
+        const char* native = nullptr; // the native pass that drew it
+        uint32_t width = 0, height = 0; // its render targets'
     };
-    uint64_t timingFrame_ = getenv("LPN_GPU_TIMING") ? std::strtoull(getenv("LPN_GPU_TIMING"), nullptr, 0) : ~0ull;
+    // LPN_GPU_TIMING=slow (or slow:<ms>, default 50): times the frame after one whose batches kept
+    // the GPU busy that long, without knowing its number ahead (issue #193: a fight's combo, where
+    // the GPU took ~120 ms a frame at any render size). At most once every 10 s, 5 times a run.
+    static double timingSlowMsFromEnv() {
+        const char* e = getenv("LPN_GPU_TIMING");
+        if (!e || std::strncmp(e, "slow", 4) != 0) return 0;
+        return e[4] == ':' ? std::max(1.0, std::atof(e + 5)) : 50.0;
+    }
+    const double timingSlowMs_ = timingSlowMsFromEnv();
+    uint64_t timingFrame_ = getenv("LPN_GPU_TIMING") && !timingSlowMs_ ? std::strtoull(getenv("LPN_GPU_TIMING"), nullptr, 0) : ~0ull;
+    std::atomic<uint64_t> gpuBusyTotalNs_{0}; // every batch's GPU time (with timestamps_), never reset
+    uint64_t slowSeenNs_ = 0;
+    double slowTimedAt_ = -1e9; // profile::seconds() of the last
+    unsigned slowTimings_ = 0;
+    // At a frame's end: the GPU time of the batches completed since the last one (they trail by a frame or two).
+    void checkSlowGpuFrame() {
+        if (!timingSlowMs_ || timing_ || (timingFrame_ != ~0ull && frame_ <= timingFrame_ + 1)) return;
+        const uint64_t total = gpuBusyTotalNs_.load(std::memory_order_relaxed);
+        const double ms = (total - std::exchange(slowSeenNs_, total)) / 1e6;
+        if (ms < timingSlowMs_ || slowTimings_ >= 5 || profile::seconds() < slowTimedAt_ + 10) return;
+        ++slowTimings_;
+        slowTimedAt_ = profile::seconds();
+        timingFrame_ = frame_ + 1;
+        std::fprintf(stderr, "[timing] t=%.1f frame %" PRIu64 ": GPU busy %.1f ms since the last frame (LPN_GPU_TIMING=slow:%.0f), timing frame %" PRIu64 "\n",
+                     profile::seconds(), frame_, ms, timingSlowMs_, timingFrame_);
+    }
     VkQueryPool timing_ = VK_NULL_HANDLE;
     std::vector<TimingMeta> timingMeta_;
     void startTiming() {
@@ -1484,6 +1515,7 @@ public:
         struct Row { double ms; size_t i; };
         std::vector<Row> rows;
         std::map<uint64_t, std::pair<double, uint32_t>> byShader;
+        std::map<std::string, std::pair<double, uint32_t>> byGroup; // native pass (or translated/compute) and target size
         double total = 0, passMs = 0, idle = 0;
         uint32_t passes = 0, batches = 0;
         for (size_t i = 0; i < timingMeta_.size(); ++i) {
@@ -1497,6 +1529,11 @@ public:
             rows.push_back({ms, i});
             auto& b = byShader[timingMeta_[i].shader];
             b.first += ms, ++b.second;
+            const TimingMeta& m = timingMeta_[i];
+            char key[64];
+            std::snprintf(key, sizeof key, "%s %ux%u", m.native ? m.native : m.dispatch ? "compute" : "translated", m.width, m.height);
+            auto& g = byGroup[key];
+            g.first += ms, ++g.second;
         }
         std::fprintf(stderr, "[timing] frame %" PRIu64 ": %zu draws/dispatches, %.2f ms of GPU work; draws that start a pass (%u): %.2f ms;"
                              " GPU idle between %u batches: %.2f ms\n",
@@ -1504,8 +1541,11 @@ public:
         std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.ms > b.ms; });
         for (size_t k = 0; k < std::min<size_t>(25, rows.size()); ++k) {
             const TimingMeta& m = timingMeta_[rows[k].i];
-            std::fprintf(stderr, "[timing]   %.3f ms  #%" PRIu64 " %s 0x%" PRIx64 " count %u%s\n", rows[k].ms, m.draw,
-                         m.dispatch ? "cs" : "ps", m.shader, m.count, m.newPass ? " (new pass)" : "");
+            char target[32] = "";
+            if (m.width) std::snprintf(target, sizeof target, " %ux%u", m.width, m.height);
+            std::fprintf(stderr, "[timing]   %.3f ms  #%" PRIu64 " %s 0x%" PRIx64 " count %u%s%s%s%s\n", rows[k].ms, m.draw,
+                         m.dispatch ? "cs" : "ps", m.shader, m.count, target, m.native ? " native " : "", m.native ? m.native : "",
+                         m.newPass ? " (new pass)" : "");
         }
         std::vector<std::pair<double, uint64_t>> shaders;
         for (auto& [sh, v] : byShader) shaders.push_back({v.first, sh});
@@ -1513,6 +1553,12 @@ public:
         for (size_t k = 0; k < std::min<size_t>(15, shaders.size()); ++k)
             std::fprintf(stderr, "[timing]   shader 0x%" PRIx64 ": %.2f ms in %u uses\n", shaders[k].second, shaders[k].first,
                          byShader[shaders[k].second].second);
+        std::vector<std::pair<double, std::string>> groups;
+        for (auto& [key, v] : byGroup) groups.push_back({v.first, key});
+        std::sort(groups.rbegin(), groups.rend());
+        for (size_t k = 0; k < std::min<size_t>(15, groups.size()); ++k)
+            std::fprintf(stderr, "[timing]   by pass and target: %s: %.2f ms in %u draws\n", groups[k].second.c_str(), groups[k].first,
+                         byGroup[groups[k].second].second);
         vkDestroyQueryPool(vk_.device, timing_, nullptr);
         timing_ = VK_NULL_HANDLE;
     }
@@ -2215,7 +2261,11 @@ private:
                 uint64_t t[2];
                 if (vkGetQueryPoolResults(vk_.device, timestamps_, 2 * i, 2, sizeof(t), t, sizeof(uint64_t),
                                           VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
-                    gpuBusyNs_ += uint64_t(double(t[1] - t[0]) * gpuTickNs_);
+                {
+                    const uint64_t ns = uint64_t(double(t[1] - t[0]) * gpuTickNs_);
+                    gpuBusyNs_ += ns;
+                    gpuBusyTotalNs_ += ns;
+                }
             }
             std::vector<std::function<void()>> done;
             {
@@ -10680,7 +10730,7 @@ private:
         // an i7-12700K, where 4, 6 and 8 did alike before the lock was shared.
         const unsigned want = n ? unsigned(std::atoi(n)) : std::thread::hardware_concurrency() >= 16 ? 6 : 0;
         if (want < 1) return;
-        const char* why = syncRecord_ ? "LPN_SYNC_RECORD" : sync_ ? "LPN_GPU_SYNC" : traceFrame_ != ~0ull ? "LPN_GPU_TRACE" : snap_ ? "LPN_GPU_SNAP"
+        const char* why = syncRecord_ ? "LPN_SYNC_RECORD" : sync_ ? "LPN_GPU_SYNC" : traceFrame_ != ~0ull ? "LPN_GPU_TRACE" : getenv("LPN_GPU_TIMING") ? "LPN_GPU_TIMING" : snap_ ? "LPN_GPU_SNAP"
                           : raceCheck_ ? "LPN_RACE_CHECK" : computeOnly_ ? "compute only" : !analysisWorkers_ ? "no analysis workers"
                                                                                                            : nullptr;
         if (why) {
