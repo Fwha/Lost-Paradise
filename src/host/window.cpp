@@ -6,6 +6,7 @@
 #include "host/display_settings.h"
 #include "host/gpu/renderer.h"
 #include "host/hle.h"
+#include "host/mem_report.h"
 #include "host/profile.h"
 #include "host/save_menu.h"
 #include "host/videoout.h"
@@ -413,7 +414,7 @@ void presenterThread() {
                 if (key || pad) render::skipWarmup();
             }
             if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F12 && !e.key.repeat) requestCapture();
-            if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F10 && !e.key.repeat) profile::mark();
+            if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F10 && !e.key.repeat) profile::mark(), mem_report::now();
             if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F9 && !e.key.repeat) coverage::onKey();
             if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F8 && !e.key.repeat) combo_trace::onKey();
             if (e.type == SDL_MOUSEMOTION) gMouseDx += float(e.motion.xrel), gMouseDy += float(e.motion.yrel);

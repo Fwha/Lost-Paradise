@@ -21,6 +21,7 @@
 #include "host/module.h"
 #include "host/native/engine_capture.h"
 #include "host/native/shader_names.h"
+#include "host/mem_report.h"
 #include "host/profile.h"
 #include "host/tls.h"
 #include "host/gpu/renderer.h"
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
 #endif
     host::profile::avoidRecorderCore(); // inherited by every thread started from here
     host::profile::start();
+    host::mem_report::start();
     std::string gameDir, nidPath, dataDir = "lpn-data", modsDir = host::kModsFolder;
     bool listUnimplemented = false, headless = false, gpu = true, computeOnly = false;
     double fpsCap = -1; // -1: the F11 menu's

@@ -323,4 +323,12 @@ void registerMemoryHle() {
     HLE_NAMED(k, "msync", msync_);
 }
 
+// Direct memory the game holds now (hle_memory's allocations), for the [mem] lines.
+uint64_t directMemoryAllocated() {
+    std::lock_guard lock(gMutex);
+    uint64_t n = 0;
+    for (const auto& [start, length] : gAllocated) n += length;
+    return n;
+}
+
 } // namespace host

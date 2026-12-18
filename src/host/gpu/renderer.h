@@ -57,6 +57,8 @@ bool bootCompileProgress(size_t& done, size_t& total);
 void skipWarmup();
 // The most anisotropic filtering the GPU does (1: none; 16 before the renderer starts).
 int maxAnisotropy();
+// Images and VRAM buffers the renderer holds, in bytes (the [mem] lines).
+void memoryCounters(uint64_t& images, uint64_t& vramBuffers);
 
 // The game mapped direct or flexible memory at [address, address + size): the renderer imports it into
 // Vulkan ahead of the draws that read it, where a draw doing so would hitch (any thread).
