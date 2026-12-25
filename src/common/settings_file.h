@@ -162,6 +162,7 @@ constexpr Resolution kResolutions[] = {
     {0, 0, "1600x896 (PS4)"},
     {1920, 1080, "1920x1080 (PS4 Pro)"},
     {2560, 1440, "2560x1440"},
+    {3840, 2160, "3840x2160 (4K)"},
 };
 constexpr int kResCount = int(sizeof kResolutions / sizeof kResolutions[0]);
 // The game runs at 60 and drops itself to 30 in cutscenes and 20 on loading screens. Above 60
