@@ -48,8 +48,10 @@ public:
     void read(uint64_t off, void* dst, size_t n) const {
         auto* p = static_cast<uint8_t*>(dst);
         while (n) {
-            const ssize_t got = pread(fd_, p, n, off_t(off));
-            if (got <= 0) throw Error{"the PKG is cut short (read past its end)"};
+            // int64_t, not off_t: MinGW's off_t is 32-bit, which broke reads past 2 GiB on Windows (#201)
+            const int64_t got = pread(fd_, p, n, int64_t(off));
+            if (got < 0) throw Error{std::string("cannot read the PKG: ") + std::strerror(errno)};
+            if (got == 0) throw Error{"the PKG is cut short (read past its end)"};
             p += got, off += uint64_t(got), n -= size_t(got);
         }
     }
