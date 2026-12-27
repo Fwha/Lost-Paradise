@@ -1,5 +1,7 @@
 # lost-paradise-native
 
+<a href="https://recomplauncher.com/game/lost-paradise"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 Runs *Fist of the North Star: Lost Paradise* (PS4, CUSA12776 or CUSA12781) natively on Linux and Windows. A C++ host loads
 the game's original x86-64 code, answers its PS4 system calls itself, and recompiles its GPU
 shaders to Vulkan.
@@ -97,6 +99,14 @@ different files inside one archive both apply. The log lists the mods found at s
 `--trace-files` names the mod each file came from; `--no-mods` plays without them and
 `--mods DIR` reads another folder.
 
+### RecompLauncher
+
+[RecompLauncher](https://recomplauncher.com/game/lost-paradise) sets the game up from
+`recomplauncher.json` (shipped in the AppImage and the Windows zip): the player picks their dump
+folder, and Play starts it straight away (`--play --game=<dump>`). Everything the game writes
+(settings, saves, `play.log`, `mods`) goes in RecompLauncher's data folder for it
+(`RECOMPLAUNCHER_DATA`), which then works as the install folder.
+
 ### Launcher
 
 `scripts/make-appimage.sh "<install folder>"` packs the launcher, `lpn-host` and `aerolib.csv` into
@@ -113,7 +123,8 @@ on Linux (opened at run time, so neither the build nor the AppImage needs it). F
 on Linux without GTK 3, Settings shows the launcher's own screen instead.
 
 **Check for updates** (top right) asks GitHub for the latest release. From the AppImage, a newer
-one is downloaded over it and started; a build from source is told to pull and rebuild. 
+one is downloaded over it and started; a build from source is told to pull and rebuild.
+Under RecompLauncher the button is off: RecompLauncher installs the updates.
 
 The **gear** (bottom right) opens **Tools**:
 - **Unpack a .pkg** extracts a PS4 package into the game folder as `game/<title ID>`. Pick it with
