@@ -410,6 +410,92 @@ int32_t sceKernelSignalSema(Sema* s, int32_t n) {
     return 0;
 }
 
+// --- event flags (the SEGA AGES minigames sync their threads with them) -----------------
+
+struct EventFlag {
+    std::mutex m;
+    std::condition_variable cv;
+    uint64_t bits;
+    bool single; // SCE_KERNEL_EVF_ATTR_SINGLE: one waiter at a time
+    int waiters = 0;
+    std::string name;
+};
+
+constexpr uint32_t kEvfWaitAnd = 0x01, kEvfWaitOr = 0x02, kEvfClearAll = 0x10, kEvfClearPat = 0x20;
+
+int32_t sceKernelCreateEventFlag(EventFlag** out, const char* name, uint32_t attr, uint64_t init, const void*) {
+    if (!out) return sceError(ps4errno::kEINVAL);
+    *out = new EventFlag{{}, {}, init, (attr & 0x20) == 0, 0, name ? name : ""};
+    return 0;
+}
+int32_t sceKernelDeleteEventFlag(EventFlag* f) {
+    delete f;
+    return 0;
+}
+int32_t sceKernelSetEventFlag(EventFlag* f, uint64_t bits) {
+    if (!f) return sceError(ps4errno::kESRCH);
+    {
+        std::lock_guard lock(f->m);
+        f->bits |= bits;
+    }
+    f->cv.notify_all();
+    return 0;
+}
+int32_t sceKernelClearEventFlag(EventFlag* f, uint64_t keep) {
+    if (!f) return sceError(ps4errno::kESRCH);
+    std::lock_guard lock(f->m);
+    f->bits &= keep;
+    return 0;
+}
+// Whether bits satisfy the wait; if so, store the result and clear as asked (lock held).
+bool takeEventFlag(EventFlag* f, uint64_t want, uint32_t mode, uint64_t* result) {
+    const bool met = (mode & kEvfWaitAnd) ? (f->bits & want) == want : (f->bits & want) != 0;
+    if (!met) return false;
+    if (result) *result = f->bits;
+    if (mode & kEvfClearAll) f->bits = 0;
+    else if (mode & kEvfClearPat) f->bits &= ~want;
+    return true;
+}
+bool validEventFlagMode(uint64_t want, uint32_t mode) {
+    const uint32_t wait = mode & (kEvfWaitAnd | kEvfWaitOr);
+    return want && (wait == kEvfWaitAnd || wait == kEvfWaitOr) && (mode & (kEvfClearAll | kEvfClearPat)) != (kEvfClearAll | kEvfClearPat);
+}
+int32_t sceKernelPollEventFlag(EventFlag* f, uint64_t want, uint32_t mode, uint64_t* result) {
+    if (!f) return sceError(ps4errno::kESRCH);
+    if (!validEventFlagMode(want, mode)) return sceError(ps4errno::kEINVAL);
+    std::lock_guard lock(f->m);
+    if (f->single && f->waiters) return sceError(ps4errno::kEPERM);
+    if (!takeEventFlag(f, want, mode, result)) {
+        if (result) *result = f->bits;
+        return sceError(ps4errno::kEBUSY);
+    }
+    return 0;
+}
+int32_t sceKernelWaitEventFlag(EventFlag* f, uint64_t want, uint32_t mode, uint64_t* result, uint32_t* timeoutUs) {
+    if (!f) return sceError(ps4errno::kESRCH);
+    if (!validEventFlagMode(want, mode)) return sceError(ps4errno::kEINVAL);
+    WaitLog w{"event flag wait", timeoutUs ? int64_t(*timeoutUs) : -1, __builtin_frame_address(0)};
+    std::unique_lock lock(f->m);
+    if (f->single && f->waiters) return sceError(ps4errno::kEPERM);
+    ++f->waiters;
+    auto ready = [&] { return takeEventFlag(f, want, mode, result); };
+    bool ok = true;
+    if (timeoutUs) {
+        const auto start = std::chrono::steady_clock::now();
+        ok = f->cv.wait_for(lock, std::chrono::microseconds(*timeoutUs), ready);
+        const auto used = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
+        *timeoutUs = ok ? uint32_t(std::max<int64_t>(0, int64_t(*timeoutUs) - used.count())) : 0;
+    } else {
+        f->cv.wait(lock, ready);
+    }
+    --f->waiters;
+    if (!ok) {
+        if (result) *result = f->bits;
+        return sceError(ps4errno::kETIMEDOUT);
+    }
+    return 0;
+}
+
 } // namespace
 
 void registerPthreadHle() {
@@ -474,6 +560,12 @@ void registerPthreadHle() {
     HLE(k, sceKernelWaitSema);
     HLE(k, sceKernelPollSema);
     HLE(k, sceKernelSignalSema);
+    HLE(k, sceKernelCreateEventFlag);
+    HLE(k, sceKernelDeleteEventFlag);
+    HLE(k, sceKernelSetEventFlag);
+    HLE(k, sceKernelClearEventFlag);
+    HLE(k, sceKernelPollEventFlag);
+    HLE(k, sceKernelWaitEventFlag);
 }
 
 } // namespace host
