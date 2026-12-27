@@ -32,6 +32,10 @@ bool patchTitleMenu(Module& eboot);
 // Does nothing unless patchTitleMenu succeeded, as it hooks that screen.
 void openPcSettingsNext();
 
+// Once a frame on the game's thread, with whether the title sequence runs: logs when the title's
+// video starts, or what the title waits for while it doesn't (issue #199).
+void watchTitle(bool running);
+
 // The data patches, for a decompressed file; each returns false (and leaves it) unless the
 // buffer is exactly the game's file.
 bool patchTitleMenuLayout(uint8_t* sbb, size_t size);
