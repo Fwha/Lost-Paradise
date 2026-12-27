@@ -3,12 +3,15 @@
 // reserved. Formats follow what the PS4 driver emits for the same calls.
 #include "host/gpu/registers.h"
 #include "host/hle.h"
+#include "host/memory.h"
+#include "host/mman.h"
 #include "host/kernel.h"
 #include "host/pm4.h"
 #include "host/native/draw_origin.h"
 #include "host/native/engine_capture.h"
 
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 
 namespace host {
@@ -226,6 +229,89 @@ int32_t sceGnmUpdatePsShader350(uint32_t* cmd, uint32_t size, const PsStageRegis
     return sceGnmSetPsShader350(cmd, size, ps);
 }
 
+// The driver's built-in shaders (the SEGA AGES minigames draw with them, #207): a vertex shader
+// that turns vertex ids 0-2 into a rect list covering the target, and pixel shaders that write
+// zero. Their code goes in guest memory once: shader addresses are 40-bit.
+constexpr uint32_t kEmbeddedVs[] = {
+    0x36020081, // v_and_b32 v1, 1, v0
+    0x34020281, // v_lshlrev_b32 v1, 1, v1
+    0x360000c2, // v_and_b32 v0, -2, v0
+    0x4a0202c1, // v_add_i32 v1, -1, v1
+    0x4a0000c1, // v_add_i32 v0, -1, v0
+    0x7e020b01, // v_cvt_f32_i32 v1, v1
+    0x7e000b00, // v_cvt_f32_i32 v0, v0
+    0x7e040280, // v_mov_b32 v2, 0
+    0x7e0602f2, // v_mov_b32 v3, 1.0
+    0xf80008cf, 0x03020001, // exp pos0 v1 v0 v2 v3 done
+    0xf800020f, 0x03030303, // exp param0 v3 v3 v3 v3
+    0xbf810000, // s_endpgm
+};
+constexpr uint32_t kEmbeddedPs0[] = {
+    0x7e000280,             // v_mov_b32 v0, 0
+    0x5e000100,             // v_cvt_pkrtz_f16_f32 v0, v0, v0
+    0xf8001c0f, 0x00000000, // exp mrt0 v0 v0 v0 v0 compr done vm
+    0xbf810000,             // s_endpgm
+};
+constexpr uint32_t kEmbeddedPs1[] = { // for 32-bit two-channel targets (G32R32)
+    0x7e000280,             // v_mov_b32 v0, 0
+    0xf8001803, 0x00000000, // exp mrt0 v0 v0 done vm
+    0xbf810000,             // s_endpgm
+};
+struct EmbeddedShaders {
+    uint64_t vs = 0, ps0 = 0, ps1 = 0;
+};
+const EmbeddedShaders& embeddedShaders() {
+    static const EmbeddedShaders e = [] {
+        EmbeddedShaders r;
+        void* p = guestMap(nullptr, 0x10000, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) {
+            std::fprintf(stderr, "[gnm] cannot place the embedded shaders in guest memory\n");
+            return r;
+        }
+        auto* base = static_cast<uint8_t*>(p);
+        std::memcpy(base, kEmbeddedVs, sizeof kEmbeddedVs);
+        std::memcpy(base + 0x100, kEmbeddedPs0, sizeof kEmbeddedPs0);
+        std::memcpy(base + 0x200, kEmbeddedPs1, sizeof kEmbeddedPs1);
+        const uint64_t a = reinterpret_cast<uint64_t>(base);
+        r.vs = a, r.ps0 = a + 0x100, r.ps1 = a + 0x200;
+        return r;
+    }();
+    return e;
+}
+
+int32_t sceGnmSetEmbeddedVsShader(uint32_t* cmd, uint32_t size, uint32_t id, uint32_t modifier) {
+    Writer w(cmd, size);
+    const uint64_t vs = embeddedShaders().vs;
+    if (id != 0 || !vs) {
+        std::fprintf(stderr, "[gnm] embedded vertex shader %u unknown\n", id);
+        return w.finish(__func__);
+    }
+    w.sh(sh::kSpiShaderPgmLoVs, uint32_t(vs >> 8), uint32_t(vs >> 40));
+    w.sh(sh::kSpiShaderPgmRsrc1Vs, applyModifier(0x000c0000u, modifier), 0u); // 4 VGPRs, vertex id only
+    w.ctx(ctx::kSpiVsOutConfig, 0u);     // one parameter
+    w.ctx(ctx::kSpiShaderPosFormat, 4u); // position: 4 components
+    w.ctx(ctx::kPaClVsOutCntl, 0u);
+    return w.finish(__func__);
+}
+int32_t sceGnmSetEmbeddedPsShader(uint32_t* cmd, uint32_t size, uint32_t id, uint32_t) {
+    Writer w(cmd, size);
+    const EmbeddedShaders& e = embeddedShaders();
+    const uint64_t ps = id == 0 ? e.ps0 : id == 1 ? e.ps1 : 0;
+    if (!ps) {
+        std::fprintf(stderr, "[gnm] embedded pixel shader %u unknown\n", id);
+        return w.finish(__func__);
+    }
+    w.sh(sh::kSpiShaderPgmLoPs, uint32_t(ps >> 8), uint32_t(ps >> 40));
+    w.sh(sh::kSpiShaderPgmRsrc1Ps, 0x000c0000u, 0u);
+    w.ctx(ctx::kSpiShaderZFormat, 0u, id == 0 ? 4u : 2u); // colour: FP16 ABGR, or 32-bit GR
+    w.ctx(ctx::kSpiPsInputEna, 2u, 2u);                   // perspective centre (one must be on)
+    w.ctx(ctx::kSpiPsInControl, 0u);                      // no interpolants
+    w.ctx(ctx::kSpiBarycCntl, 0u);
+    w.ctx(ctx::kDbShaderControl, 0u);
+    w.ctx(ctx::kCbShaderMask, id == 0 ? 0xfu : 0x3u);
+    return w.finish(__func__);
+}
+
 int32_t sceGnmSetCsShaderWithModifier(uint32_t* cmd, uint32_t size, const CsStageRegisters* cs, uint32_t modifier) {
     Writer w(cmd, size);
     if (cs) {
@@ -254,6 +340,8 @@ int32_t sceGnmResetVgtControl(uint32_t* cmd, uint32_t size) {
 void registerGnmPacketHle() {
     const char* g = "libSceGnmDriver";
     HLE(g, sceGnmDrawIndex);
+    HLE(g, sceGnmSetEmbeddedVsShader);
+    HLE(g, sceGnmSetEmbeddedPsShader);
     HLE(g, sceGnmDrawIndexAuto);
     HLE(g, sceGnmDrawIndexOffset);
     HLE(g, sceGnmDrawOpaqueAuto);
