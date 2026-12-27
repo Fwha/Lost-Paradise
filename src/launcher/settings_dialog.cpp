@@ -206,6 +206,11 @@ const std::vector<Tab> kTabs = {
      {
          {"Skip Intro Logos", "Go straight to the title screen when the game starts.", false, nullptr,
           [](const DisplaySettings& s) { return int(s.skipIntro); }, [](DisplaySettings& s, int v) { s.skipIntro = v; }},
+         {"Skip Launcher",
+          "Start the game straight away, without the launcher. To see it again, start it with --launcher, hold Shift "
+          "as it starts (Windows), or set skip_launcher = off in lpn-display.ini.",
+          false, nullptr, [](const DisplaySettings& s) { return int(s.skipLauncher); },
+          [](DisplaySettings& s, int v) { s.skipLauncher = v; }},
      }},
 };
 

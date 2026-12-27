@@ -98,6 +98,8 @@ void readSettings(const std::string& path, DisplaySettings& s) {
                 if (!std::strcmp(value, kQualityKeys[i])) s.upscaler = Upscaler::Dlss, s.upscaleQuality = UpscaleQuality(i);
         } else if (!std::strcmp(key, "skip_intro")) {
             s.skipIntro = !std::strcmp(value, "on");
+        } else if (!std::strcmp(key, "skip_launcher")) {
+            s.skipLauncher = !std::strcmp(value, "on");
         } else if (!std::strcmp(key, "button_icons")) {
             for (int i = 0; i < kButtonIconChoices; ++i)
                 if (!std::strcmp(value, kButtonIconKeys[i])) s.buttonIcons = ButtonIcons(i);
@@ -174,6 +176,7 @@ bool writeSettings(const std::string& path, const DisplaySettings& s) {
     std::fprintf(f, "upscaler = %s\n", kUpscalerKeys[int(s.upscaler)]);
     std::fprintf(f, "upscale_quality = %s\n", kQualityKeys[int(s.upscaleQuality)]);
     std::fprintf(f, "skip_intro = %s\n", s.skipIntro ? "on" : "off");
+    std::fprintf(f, "skip_launcher = %s\n", s.skipLauncher ? "on" : "off");
     std::fprintf(f, "button_icons = %s\n", kButtonIconKeys[int(s.buttonIcons)]);
     std::fprintf(f, "aspect = %s\n", kAspectKeys[int(s.aspect)]);
     if (s.anisotropy) std::fprintf(f, "anisotropy = %dx\n", s.anisotropy);
