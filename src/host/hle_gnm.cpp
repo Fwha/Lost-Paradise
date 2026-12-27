@@ -4,6 +4,7 @@
 // (cmd, numDwords, ...). Until the renderer exists they write a NOP of that size, so the
 // buffer stays walkable and the game's own fences still run.
 #include "host/equeue.h"
+#include "host/gpu/registers.h"
 #include "host/hle.h"
 #include "host/kernel.h"
 #include "host/memory.h"
@@ -185,6 +186,16 @@ void* sceGnmGetTheTessellationFactorRingBufferBaseAddress() {
 uint32_t sceGnmGetOffChipTessellationBufferSize() { return 0x800000; }
 
 int32_t returnsZero() { return 0; }
+// The driver's default context state, of which only the colour block's mode matters here: normal
+// (with the copy ROP), where 0 disables colour writes. The game sets it itself; the SEGA AGES
+// minigames rely on this default, and drew nothing without it (#207). Returns the dwords written.
+uint32_t writesDefaultState(uint32_t* cmd, uint32_t numDwords) {
+    if (!cmd || numDwords < 3) return 0;
+    cmd[0] = (3u << 30) | (1u << 16) | (gpu::kOpSetContextReg << 8);
+    cmd[1] = gpu::ctx::kCbColorControl;
+    cmd[2] = 0x00CC0010;
+    return 3;
+}
 void doesNothing() {}
 
 int32_t writesNop(uint32_t* cmd, uint32_t numDwords) {
@@ -223,8 +234,9 @@ void registerGnmHle() {
     for (const char* name : {"sceGnmDrawIndexIndirectCountMulti", "sceGnmDrawIndexMultiInstanced", "sceGnmDrawIndirectCountMulti", "sceGnmDispatchIndirectOnMec", "sceGnmSetHsShader", "sceGnmSetLsShader", "sceGnmUpdateHsShader", "sceGnmInsertPushMarker", "sceGnmInsertPopMarker", "sceGnmInsertSetMarker", "sceGnmInsertPushColorMarker", "sceGnmInsertSetColorMarker", "sceGnmInsertThreadTraceMarker", "sceGnmInsertDingDongMarker", "sceGnmInsertWaitFlipDone", "sceGnmComputeWaitOnAddress", "sceGnmComputeWaitSemaphore"})
         registerHle(g, name, guestEntry<&writesNop>());
     // Default-state writers return how many dwords they wrote; writing none is valid.
-    for (const char* name : {"sceGnmDrawInitDefaultHardwareState350", "sceGnmDrawInitToDefaultContextState400",
-                             "sceGnmDispatchInitDefaultHardwareState", "sceGnmIsUserPaEnabled",
+    for (const char* name : {"sceGnmDrawInitDefaultHardwareState350", "sceGnmDrawInitToDefaultContextState400"})
+        registerHle(g, name, guestEntry<&writesDefaultState>());
+    for (const char* name : {"sceGnmDispatchInitDefaultHardwareState", "sceGnmIsUserPaEnabled",
                              "sceGnmDriverCaptureInProgress", "sceGnmDriverTraceInProgress", "sceRazorIsLoaded",
                              "sceGnmSetGsRingSizes", "sceGnmSetWaveLimitMultipliers"})
         registerHle(g, name, guestEntry<&returnsZero>());
