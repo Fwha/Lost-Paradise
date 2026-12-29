@@ -48,10 +48,10 @@ struct CommandBuffers {
 };
 
 // Runs on the command processor thread.
-void execute(const CommandBuffers& cbs) {
+void execute(const CommandBuffers& cbs, bool flip = false) {
     const auto t0 = std::chrono::steady_clock::now();
     for (const auto& [cmds, dwords] : cbs.list) executePm4(cmds, dwords, &gStats);
-    notifySubmitEnd();
+    notifySubmitEnd(flip);
     if (gProfile) {
         gSubmitNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         if ((gSubmits + 1) % 900 == 0) {
@@ -91,8 +91,8 @@ int32_t sceGnmSubmitAndFlipCommandBuffers(uint32_t count, void* const* dcb, cons
     if (timelineOn()) timeline("game: submit and flip");
     queueCommandProcessor([cbs = CommandBuffers(count, dcb, dcbBytes, ccb, ccbBytes)] {
         if (timelineOn()) timeline("cp: submission and flip");
-        execute(cbs);
-        notifyFrameEnd();
+        execute(cbs, true);
+        notifyFrameEnd(); // queued right behind the submission's end (see onSubmitEnd)
     });
     return videoOutSubmitFlip(videoOut, bufferIndex, flipMode, flipArg); // shown once that work is done
 }

@@ -1235,7 +1235,9 @@ public:
     static constexpr uint64_t kSlowSubmitNs = 1'500'000, kFastSubmitNs = 500'000;
     std::atomic<uint64_t> submits_{0}, submitNs_{0}, windowSubmits_{0}, windowSubmitNs_{0};
     uint64_t submitAvgNs_ = 0; // the command thread's running average
-    std::atomic<bool> slowSubmits_{false};
+    // LPN_SLOW_SUBMITS=1: as if submissions were slow from the start (to try that path on any GPU).
+    const bool forceSlowSubmits_ = getenv("LPN_SLOW_SUBMITS") && *getenv("LPN_SLOW_SUBMITS") == '1';
+    std::atomic<bool> slowSubmits_{forceSlowSubmits_};
     // On the command thread, after each vkQueueSubmit.
     void noteSubmit(uint64_t ns) {
         submits_.fetch_add(1, std::memory_order_relaxed);
@@ -1244,9 +1246,9 @@ public:
         const bool slow = slowSubmits_.load(std::memory_order_relaxed);
         if (!slow && submitAvgNs_ > kSlowSubmitNs) {
             slowSubmits_.store(true, std::memory_order_relaxed);
-            std::fprintf(stderr, "[gpu] submissions take %.1f ms each (%" PRIu64 " MB of imported memory): a frame's draws are no longer cut into extra ones\n",
+            std::fprintf(stderr, "[gpu] submissions take %.1f ms each (%" PRIu64 " MB of imported memory): one submission a frame, the picture a frame later\n",
                          submitAvgNs_ / 1e6, importedBytes_.load(std::memory_order_relaxed) >> 20);
-        } else if (slow && submitAvgNs_ < kFastSubmitNs) {
+        } else if (slow && !forceSlowSubmits_ && submitAvgNs_ < kFastSubmitNs) {
             slowSubmits_.store(false, std::memory_order_relaxed);
             std::fprintf(stderr, "[gpu] submissions take %.2f ms each again: draws are cut every %u\n", submitAvgNs_ / 1e6, flushDraws_);
         }
@@ -1383,8 +1385,11 @@ public:
         flush();
     }
 
-    void onSubmitEnd() override {
+    void onSubmitEnd(bool frameEndFollows) override {
         if (recordThreads_) dispatchSegment();
+        // Submitted with the frame's end, which comes next, while submissions are slow: each one
+        // cost ~11 ms on amdgpu with much memory imported, and a flip made two a frame (#203).
+        if (frameEndFollows && slowSubmits_.load(std::memory_order_relaxed)) return;
         std::lock_guard lock(m_);
         ProfScope ps(R().prof_, kProfRenderer);
         flush();
@@ -1707,15 +1712,19 @@ public:
         // Mid-submission, the copy rides in the batch being recorded: flushing it here would split
         // the game's frame and leave the recorder waiting on its own first half.
         const bool riding = R().recording_;
+        // While submissions are slow (#203: ~11 ms each on amdgpu), the copy is not submitted on
+        // its own (the second submission of every frame) but goes with the next frame's: the
+        // picture shows a frame later. fetchDisplay has the recorder submit it if none comes.
+        const bool waits = !riding && slowSubmits_.load(std::memory_order_relaxed);
         begin();
         fullBarrier();
         VkBufferImageCopy r{};
         r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         r.imageExtent = {c.w, c.h, 1};
         rec([c = R().cmd_, im = s.img.image, buf = d.buf, r] { vkCmdCopyImageToBuffer(c, im, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &r); });
-        if (!riding) flush();
+        if (!riding && !waits) flush();
         std::lock_guard dl(doneMutex_);
-        c.seq = riding ? submitted_ + 1 : submitted_;
+        c.seq = riding || waits ? submitted_ + 1 : submitted_;
         return true;
     }
 
@@ -1734,6 +1743,18 @@ public:
     void fetchDisplay(const DisplayCopy& c, uint32_t width, uint32_t height, std::vector<uint32_t>& pixels) {
         {
             std::unique_lock lock(doneMutex_);
+            // A copy left to ride with the next frame (queueDisplay): if no frame comes soon (the
+            // game stopped drawing), the recorder submits it, in order with its own work.
+            if (!doneCv_.wait_for(lock, std::chrono::milliseconds(100), [&] { return completed_ >= c.seq; }) &&
+                submitted_ < c.seq) {
+                lock.unlock();
+                afterCommandsRecorded([this] {
+                    if (recordThreads_) dispatchSegment();
+                    std::lock_guard l(m_);
+                    flush();
+                });
+                lock.lock();
+            }
             doneCv_.wait(lock, [&] { return completed_ >= c.seq; });
         }
         const auto* src = static_cast<const uint8_t*>(displays_[c.slot].ptr);
