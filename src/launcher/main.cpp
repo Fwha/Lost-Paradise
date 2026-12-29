@@ -7,6 +7,8 @@
 // Settings opens them in a window of the desktop's own controls (settings_dialog.h); from a
 // controller, or where that window cannot open (Linux without GTK 3), in the launcher's own screen.
 // Play replaces the launcher with lpn-host, its log going to play.log. Check for updates: updater.h.
+// Skip Launcher (skip_launcher in the ini) plays at once, without the window, unless the launcher
+// was started with --launcher (or, on Windows, with Shift held) or the game cannot start.
 // The gear at the bottom right opens Tools: unpacking a PS4 .pkg into the game folder (pkg/pkg.h),
 // picked with the desktop's file chooser (zenity or kdialog) or dropped on the window.
 #include "common/game_dir.h"
@@ -141,6 +143,7 @@ const Row kRows[] = {
     {"Skip Intro Logos", "Go straight to the title screen when the game starts."},
     {"Button Icons", "Which controller's buttons to show. Auto matches your controller. Takes effect at the next start."},
     {"Compile Shaders", "Build every shader seen in earlier runs before the game starts, so they don't stutter in play. In Background: they build while you play."},
+    {"Skip Launcher", "Start the game straight away, without the launcher. To see it again: --launcher, Shift (Windows) or the ini."},
 };
 constexpr int kRowCount = int(sizeof kRows / sizeof kRows[0]);
 
@@ -180,6 +183,7 @@ std::string valueName(int row) {
     case 7: return host::kAnisoNames[anisoIndex()];
     case 8: return gS.skipIntro ? "On" : "Off";
     case 9: return host::kButtonIconNames[int(gS.buttonIcons)];
+    case 11: return gS.skipLauncher ? "On" : "Off";
     default: return gS.precompileShaders ? "At Startup" : "In Background";
     }
 }
@@ -221,6 +225,7 @@ void stepValue(int row, int d) {
     case 7: gS.anisotropy = host::kAnisoChoices[wrap(anisoIndex() + d, host::kAnisoCount)]; break;
     case 8: gS.skipIntro = !gS.skipIntro; break;
     case 10: gS.precompileShaders = !gS.precompileShaders; break;
+    case 11: gS.skipLauncher = !gS.skipLauncher; break;
     default: gS.buttonIcons = host::ButtonIcons(wrap(int(gS.buttonIcons) + d, host::kButtonIconChoices)); break;
     }
     save();
@@ -315,7 +320,7 @@ const Box kUpdate{kW - 224, 24, 200, 34};
 const Box kGear{kW - 84, kH - 60, 44, 44}; // the area that takes the click; the gear is drawn smaller in it
 // Settings screen
 const Box kPanel{176, 40, kW - 352, 512};
-constexpr int kRowY0 = 110, kRowH = 34;
+constexpr int kRowY0 = 110, kRowH = 32;
 Box rowBox(int r) { return {kPanel.x + 24, kRowY0 + r * kRowH, kPanel.w - 48, kRowH - 6}; }
 Box arrowBox(int r, bool right) {
     const Box b = rowBox(r);
@@ -889,14 +894,15 @@ bool settingsWindow(SDL_Window* win) {
 }
 
 // Play: hand over to lpn-host in the install folder, the log to play.log, as launch.sh does.
+// win is null when Skip Launcher plays before the window opens.
 void play(SDL_Window* win, int argc, char** argv) {
     std::vector<std::string> args = {gHost, gGameDir, "--nids", gNids, "--data", "lpn-data"};
     for (int i = 1; i < argc; ++i) args.push_back(argv[i]);
     std::vector<char*> cargs;
     for (auto& a : args) cargs.push_back(a.data());
     cargs.push_back(nullptr);
-    SDL_DestroyRenderer(gRen);
-    SDL_DestroyWindow(win);
+    if (gRen) SDL_DestroyRenderer(gRen), gRen = nullptr;
+    if (win) SDL_DestroyWindow(win);
     SDL_Quit();
 #ifdef _WIN32
     // No exec on Windows: start lpn-host with its output in play.log, and leave.
@@ -943,6 +949,21 @@ void updateButton() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // --launcher shows the launcher with Skip Launcher on; it is not passed on to lpn-host. A
+    // restart after an update keeps the launcher shown.
+    bool showLauncher = false;
+    std::vector<char*> hostArgv{argv[0]}, restartArgv{argv[0]};
+    static char kLauncherArg[] = "--launcher";
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], kLauncherArg)) showLauncher = true;
+        else hostArgv.push_back(argv[i]), restartArgv.push_back(argv[i]);
+    }
+    restartArgv.push_back(kLauncherArg);
+    hostArgv.push_back(nullptr), restartArgv.push_back(nullptr);
+    argc = int(hostArgv.size()) - 1, argv = hostArgv.data();
+#ifdef _WIN32
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) showLauncher = true;
+#endif
     gExeDir = exeDir();
     gInstall = installDir();
     std::error_code ec;
@@ -955,6 +976,15 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[launcher] install %s, game %s, host %s, nids %s\n", gInstall.string().c_str(),
                  gGameDir.empty() ? "(none)" : gGameDir.c_str(), gHost.empty() ? "(none)" : gHost.c_str(),
                  gNids.empty() ? "(none)" : gNids.c_str());
+
+    // Skip Launcher: straight to the game, with the default game version, when it can start.
+    if (gS.skipLauncher && !showLauncher && !std::getenv("LPN_LAUNCHER_SCREENSHOT") && !std::getenv("LPN_LAUNCHER_UNPACK")) {
+        if (tryPlay()) {
+            std::fprintf(stderr, "[launcher] Skip Launcher is on: starting the game (--launcher shows the launcher)\n");
+            play(nullptr, argc, argv);
+        }
+        std::fprintf(stderr, "[launcher] Skip Launcher is on but the game cannot start: showing the launcher\n");
+    }
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "[launcher] SDL_Init failed: %s\n", SDL_GetError());
@@ -1199,7 +1229,7 @@ int main(int argc, char** argv) {
             SDL_DestroyRenderer(gRen);
             SDL_DestroyWindow(win);
             SDL_Quit();
-            launcher::restart(argc, argv);
+            launcher::restart(int(restartArgv.size()) - 1, restartArgv.data());
         }
     }
     // Stop an unpack so it does not leave a .part folder behind (the chooser is left to close).

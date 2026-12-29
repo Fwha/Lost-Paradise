@@ -56,6 +56,16 @@ int main() {
     CHECK_EQ(host::upscaleLabel(t.upscaler, t.upscaleQuality), std::string("FSR Balanced"));
     CHECK_EQ(host::upscaleLabel(host::Upscaler::Dlss, host::UpscaleQuality::Native), std::string("DLAA"));
 
+    // Skip Launcher: off by default, kept by a round trip.
+    CHECK_EQ(host::DisplaySettings{}.skipLauncher, false);
+    host::DisplaySettings skip;
+    skip.skipLauncher = true;
+    CHECK_EQ(host::writeSettings(ini.string(), skip), true);
+    host::DisplaySettings skipRead;
+    host::readSettings(ini.string(), skipRead);
+    CHECK_EQ(skipRead.skipLauncher, true);
+    CHECK_EQ(readText(ini, "skip_launcher = off\n").skipLauncher, false);
+
     // Ratios: Native and Off draw at the resolution; the others smaller, to 8 pixels.
     CHECK_EQ(host::upscaleRatio(t), 1.7);
     t.upscaler = host::Upscaler::Off;
