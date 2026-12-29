@@ -28,6 +28,7 @@
 #include "host/gpu/renderer.h"
 #include "host/gpu/upscale.h"
 #include "host/videoout.h"
+#include "host/stall_report.h"
 #include "host/window.h"
 
 #include <algorithm>
@@ -298,6 +299,9 @@ int main(int argc, char** argv) {
     host::mem_report::now("before the renderer");
     if (gpu) host::render::startRenderer(computeOnly);
     std::atexit(host::printUnimplementedSummary);
+    host::registerGuestThread("main");
+    // A minigame that shows nothing (issue #207): log where its threads are.
+    if (!isGame) host::startStallReport(8);
 
     // Start the bundled libraries the way the PS4 loader does: module_start(0, nullptr).
     for (size_t i = 1; i < modules.size(); ++i) {

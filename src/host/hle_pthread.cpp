@@ -5,6 +5,7 @@
 // so objects are created on first use.
 #include "host/guest_abi.h"
 #include "host/hle.h"
+#include "host/stall_report.h"
 #include "host/kernel.h"
 #include "host/tls.h"
 
@@ -74,6 +75,7 @@ void* threadStart(void* p) {
     auto* t = static_cast<Thread*>(p);
     tSelf = t;
     createGuestTls();
+    registerGuestThread(t->name.c_str());
     pthread_setname_np(pthread_self(), t->name.substr(0, 15).c_str());
     runGuest(t);
     return t->result;

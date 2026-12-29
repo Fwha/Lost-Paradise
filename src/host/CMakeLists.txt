@@ -3,6 +3,7 @@ enable_language(ASM)
 add_executable(lpn-host
     main.cpp
     load_exec.cpp
+    stall_report.cpp
     module.cpp
     memory.cpp
     linker.cpp
