@@ -3,7 +3,6 @@
 
 #include "host/kernel.h"
 #include "host/module.h"
-#include "host/title_menu.h"
 #include "host/videoout.h"
 
 #include <algorithm>
@@ -641,7 +640,7 @@ bool uncap30FpsScenes() {
 }
 
 void syncFrameClock() {
-    if (gEbootText) clockStats(), trackMovie(), watchTitle(titleRunning());
+    if (gEbootText) clockStats(), trackMovie();
     // Skipping the intro, the host picks every step (stepNs), whatever the cap.
     const int want = skippingIntro() ? std::max(1, gClockWanted.load()) : gClockWanted.load();
     if (gEbootText) titleStep(gClockActive == want && titleFollowsCap());

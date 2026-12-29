@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -103,78 +102,7 @@ int32_t decompress(uint8_t* dst, uint32_t cap, const uint8_t* src) {
     return r;
 }
 
-// Issue #199: the title's logo and rows can stay hidden. Each frame, the title's update (0xb43800)
-// waits until its sound sheet is loaded, its two UI scenes are, its background event
-// (a99_0100_menu) has started and data/movie/title.usm is ready to play, and only then starts the
-// video and fades its UI in. A title that waits longer than kSlowTitleS logs what it waits for.
-constexpr uint32_t kTitleVtable = 0x236e010;
-constexpr size_t kUi = 0x2a8, kUiFlags = 0x50;    // all of 0xe0000000: both scenes loaded
-constexpr size_t kEvent = 0x3f4, kEventStarted = 0x3f8, kVideoSlot = 0x430;
-constexpr size_t kMenuState = 0x208, kMenuNext = 0x218; // both 0 until that update passes
-constexpr uint32_t kSoundSheet = 0x19c7;
-constexpr uint32_t kSoundRoot = 0x264dda8;        // -> +0x148 -> the sheets loaded: +0x10 array, +0x1c count
-constexpr uint32_t kEventRoot = 0x261bed8;        // -> +0x170, +0x178, +0x180: lists of events
-constexpr uint32_t kVideoTask = 0x247e630 + 0x450; // -> +0x168: four video players, 0x18 apart
-constexpr double kSlowTitleS = 4, kSlowTitleEveryS = 5;
-constexpr int kSlowTitleLines = 6;
-
-uint8_t* gWaitingTitle = nullptr; // the title until its video starts (the game's thread)
-std::chrono::steady_clock::time_point gTitleMade;
-int gSlowTitleLines = 0;
-bool gTitleRan = false; // its sequence was seen running
-
-void logTitleWait(uint8_t* title, double secs) {
-    char sound[160] = "not requested";
-    int len = 0;
-    uint8_t* root = at<uint8_t*>(gEboot, kSoundRoot);
-    if (uint8_t* sheets = root ? at<uint8_t*>(root, 0x148) : nullptr) {
-        uint8_t** list = at<uint8_t**>(sheets, 0x10);
-        for (uint32_t i = 0, n = list ? at<uint32_t>(sheets, 0x1c) : 0; i < n && len < 120; ++i) {
-            uint8_t* e = list[i];
-            if (!e || at<uint32_t>(e, 0x30) != kSoundSheet) continue;
-            // State 0 free, 1 asked for, 2 reading, 3 kept, 4 loaded; a file's result is 1 once read.
-            uint8_t *acb = at<uint8_t*>(e, 0x48), *mfp = at<uint8_t*>(e, 0x158);
-            len += std::snprintf(sound + len, sizeof(sound) - size_t(len), "%sstate %u (files %d %d)", len ? ", " : "",
-                                 at<uint32_t>(e, 0x3c), acb ? acb[0xa] : -1, mfp ? mfp[0xa] : -1);
-        }
-    }
-
-    const uint32_t event = at<uint32_t>(title, kEvent);
-    int eventState = -1;
-    if (uint8_t* events = at<uint8_t*>(gEboot, kEventRoot))
-        for (size_t l : {0x170, 0x178, 0x180})
-            for (uint8_t* n = at<uint8_t*>(events, l); n; n = at<uint8_t*>(n, 0x30))
-                if (at<uint32_t>(n, 0) == event && at<uint8_t*>(n, 8)) eventState = int(at<uint32_t>(at<uint8_t*>(n, 8), 8));
-
-    char video[200] = "no player";
-    const int32_t slot = at<int32_t>(title, kVideoSlot);
-    uint8_t* task = at<uint8_t*>(gEboot, kVideoTask);
-    if (uint8_t* p = task && slot >= 0 && slot < 4 ? at<uint8_t*>(task, 0x168 + size_t(slot) * 0x18) : nullptr) {
-        len = std::snprintf(video, sizeof(video), "state %u flags 0x%x", at<uint32_t>(p, 0x9c), at<uint32_t>(p, 0x8c));
-        // CRI Mana's own player, for its status (4: ready) and what it buffers.
-        uint8_t* mana = at<uint8_t*>(p, 0x38);
-        uint8_t* handle = mana ? at<uint8_t*>(mana, 0x18) : nullptr;
-        uint8_t* core = handle ? at<uint8_t*>(handle, 0x60) : nullptr;
-        uint8_t* dec = core ? at<uint8_t*>(core, 8) : nullptr;
-        if (dec)
-            std::snprintf(video + len, sizeof(video) - size_t(len),
-                          ", mana status %u/%u error %u/%u/%u, header %u, frames wanted %d/%u, start %d/%u, decoders %d %d %d",
-                          at<uint32_t>(dec, 4), at<uint32_t>(core, 0x524), at<uint32_t>(handle, 0x144),
-                          at<uint32_t>(core, 0x8a8), at<uint32_t>(dec, 0x1644), at<uint32_t>(dec, 0xf38),
-                          at<int32_t>(dec, 0x15b0), at<uint32_t>(dec, 0xf68), at<int32_t>(dec, 0x13f0),
-                          at<uint32_t>(dec, 0x13fc), at<uint8_t*>(dec, 0x1398) != nullptr,
-                          at<uint8_t*>(dec, 0x13d8) != nullptr, at<uint8_t*>(dec, 0x13a8) != nullptr);
-    }
-    uint8_t* ui = at<uint8_t*>(title, kUi);
-    std::fprintf(stderr, "[title] still waiting after %.0f s: sound %s; ui 0x%x; event %s (state %d); video slot %d %s\n", secs,
-                 sound, ui ? at<uint32_t>(ui, kUiFlags) : 0, at<uint32_t>(title, kEventStarted) ? "started" : "not started",
-                 eventState, slot, video);
-}
-
 void buildItems(uint8_t* self) {
-    gWaitingTitle = self; // called by the title's constructor
-    gTitleMade = std::chrono::steady_clock::now();
-    gSlowTitleLines = 0, gTitleRan = false;
     static std::atomic<bool> seen{false};
     traceFirst("build items", seen);
     gBuildItems(self);
@@ -477,27 +405,6 @@ uint32_t commit(uint8_t* self, void* e) {
 
 } // namespace
 
-void watchTitle(bool running) {
-    uint8_t* title = gWaitingTitle;
-    if (!title) return;
-    // The title's destructors put another vtable in place.
-    if ((!running && gTitleRan) || at<uint8_t*>(title, 0) != gEboot + kTitleVtable) {
-        gWaitingTitle = nullptr;
-        return;
-    }
-    if (!running) return;
-    gTitleRan = true;
-    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - gTitleMade).count();
-    if (at<uint64_t>(title, kMenuState) != 0 || at<uint64_t>(title, kMenuNext) != 0) {
-        std::fprintf(stderr, "[title] logo and menu start after %.1f s\n", secs);
-        gWaitingTitle = nullptr;
-        return;
-    }
-    if (gSlowTitleLines >= kSlowTitleLines || secs < kSlowTitleS + gSlowTitleLines * kSlowTitleEveryS) return;
-    ++gSlowTitleLines;
-    logTitleWait(title, secs);
-}
-
 void openPcSettingsNext() {
     if (gEboot) gPcPending = true;
 }
@@ -599,6 +506,43 @@ bool patchTitleMenuAtlas(uint8_t* d, size_t size) {
         for (int x = 3 + sh; x < 27 + sh; ++x) paste(28 + x - 3, y, px(kX0 + x, kContinue + y));
         for (int x = 0; x < kSettingsW; ++x) paste(62 + x, y, px(kX0 + x, kSettings + y));
     }
+    return true;
+}
+
+// Issue #199: the game's script waits for the title (its step Ui_LoadTitleWait, 0xb431c0: its sound sheet, menu
+// scenes and background event), then starts it once (Ui_TitleStart). That (0xb43800) also needs title.usm
+// ready to play (0x811650), which that wait leaves out: with the video behind the rest the start
+// does nothing and is never tried again, leaving the title without its logo, menu and video. The
+// wait now includes the video.
+static uint8_t* gTitleEboot = nullptr; // set by patchTitleStart (gEboot: by patchTitleMenu)
+
+static uint32_t titleReady(uint8_t* title) {
+    using Ready = uint32_t (LPN_GUEST*)(uint8_t*);
+    using VideoReady = uint32_t (LPN_GUEST*)(uint32_t);
+    constexpr size_t kVtReady = 0x70, kVideoSlot = 0x430;
+    constexpr uint32_t kVideoReady = 0x811650;
+    if (!at<Ready>(at<uint8_t*>(title, 0), kVtReady)(title)) return 0;
+    if (reinterpret_cast<VideoReady>(gTitleEboot + kVideoReady)(at<uint32_t>(title, kVideoSlot))) return 1;
+    static bool logged = false; // the game's thread
+    if (!logged) std::fprintf(stderr, "[title] ready before its video: waiting for that too\n");
+    logged = true;
+    return 0;
+}
+
+bool patchTitleStart(Module& eboot) {
+    constexpr uint32_t kTitleReady = 0xb431c0, kVideoReady = 0x811650;
+    uint8_t* base = eboot.base();
+    static const uint8_t kVideo[] = {0x89, 0xf8, 0x83, 0xf8, 0xff, 0x74, 0x1a};
+    if (std::memcmp(base + kVideoReady, kVideo, sizeof(kVideo)) != 0) {
+        std::fprintf(stderr, "[title] unexpected eboot code at the video's state: start not patched\n");
+        return false;
+    }
+    // mov (%rdi), %rax; jmp *0x70(%rax), and the padding after it.
+    Hook hook = {kTitleReady,
+                 {0x48, 0x8b, 0x07, 0xff, 0x60, 0x70, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90},
+                 guestEntry<&titleReady>(), nullptr};
+    if (!installHooks(base, &hook, 1, "title")) return false;
+    gTitleEboot = base;
     return true;
 }
 
