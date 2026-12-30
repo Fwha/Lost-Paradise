@@ -1240,7 +1240,8 @@ public:
     std::atomic<bool> slowSubmits_{forceSlowSubmits_};
     // On the command thread, after each vkQueueSubmit.
     void noteSubmit(uint64_t ns) {
-        submits_.fetch_add(1, std::memory_order_relaxed);
+        if (submits_.fetch_add(1, std::memory_order_relaxed) == 0 && forceSlowSubmits_)
+            std::fprintf(stderr, "[gpu] LPN_SLOW_SUBMITS=1: one submission a frame, the picture a frame later\n");
         submitNs_.fetch_add(ns, std::memory_order_relaxed);
         submitAvgNs_ = submitAvgNs_ ? (submitAvgNs_ * 15 + ns) / 16 : ns;
         const bool slow = slowSubmits_.load(std::memory_order_relaxed);
