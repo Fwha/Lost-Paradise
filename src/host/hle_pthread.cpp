@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -125,7 +126,7 @@ int32_t scePthreadCreate(Thread** out, Attr** attr, void* (LPN_GUEST* entry)(voi
         delete t;
         return sceErrorFromHost(e);
     }
-    std::fprintf(stderr, "[thread] created \"%s\"\n", t->name.c_str());
+    std::fprintf(stderr, "[thread] created \"%s\" (stack %llu KiB)\n", t->name.c_str(), (unsigned long long)(t->attr.stackSize >> 10));
     *out = t;
     return 0;
 }
@@ -361,20 +362,48 @@ int32_t scePthreadOnce(int32_t* once, void (LPN_GUEST* fn)()) {
 
 // --- semaphores -----------------------------------------------------------------------
 
+// Deleted semaphores and event flags are not freed: a thread that just signalled one may still
+// be inside its mutex or condition variable when the waiter wakes and deletes it (the minigames
+// delete each read's "AioReadDoneFlag" as soon as their wait returns), and freeing it then
+// corrupted the heap on Windows (issue #207). They are kept for reuse once a second has passed.
+template <class T>
+struct Graveyard {
+    std::mutex m;
+    std::deque<std::pair<std::chrono::steady_clock::time_point, T*>> dead;
+    void bury(T* o) {
+        std::lock_guard lock(m);
+        dead.push_back({std::chrono::steady_clock::now(), o});
+    }
+    T* reuse() {
+        std::lock_guard lock(m);
+        if (dead.empty() || std::chrono::steady_clock::now() - dead.front().first < std::chrono::seconds(1)) return nullptr;
+        T* o = dead.front().second;
+        dead.pop_front();
+        return o;
+    }
+};
+
 struct Sema {
     std::mutex m;
     std::condition_variable cv;
-    int32_t count, max;
+    int32_t count = 0, max = 0;
     std::string name;
 };
+Graveyard<Sema> gDeadSemas;
 
 int32_t sceKernelCreateSema(Sema** out, const char* name, uint32_t, int32_t init, int32_t max, const void*) {
     if (!out || init < 0 || max <= 0 || init > max) return sceError(ps4errno::kEINVAL);
-    *out = new Sema{{}, {}, init, max, name ? name : ""};
+    Sema* s = gDeadSemas.reuse();
+    if (!s) s = new Sema;
+    {
+        std::lock_guard lock(s->m);
+        s->count = init, s->max = max, s->name = name ? name : "";
+    }
+    *out = s;
     return 0;
 }
 int32_t sceKernelDeleteSema(Sema* s) {
-    delete s;
+    if (s) gDeadSemas.bury(s);
     return 0;
 }
 int32_t sceKernelWaitSema(Sema* s, int32_t need, uint32_t* timeoutUs) {
@@ -407,8 +436,8 @@ int32_t sceKernelSignalSema(Sema* s, int32_t n) {
         std::lock_guard lock(s->m);
         if (s->count + n > s->max) return sceError(ps4errno::kEINVAL);
         s->count += n;
+        s->cv.notify_all();
     }
-    s->cv.notify_all();
     return 0;
 }
 
@@ -417,21 +446,28 @@ int32_t sceKernelSignalSema(Sema* s, int32_t n) {
 struct EventFlag {
     std::mutex m;
     std::condition_variable cv;
-    uint64_t bits;
-    bool single; // SCE_KERNEL_EVF_ATTR_SINGLE: one waiter at a time
+    uint64_t bits = 0;
+    bool single = true; // SCE_KERNEL_EVF_ATTR_SINGLE: one waiter at a time
     int waiters = 0;
     std::string name;
 };
+Graveyard<EventFlag> gDeadEventFlags;
 
 constexpr uint32_t kEvfWaitAnd = 0x01, kEvfWaitOr = 0x02, kEvfClearAll = 0x10, kEvfClearPat = 0x20;
 
 int32_t sceKernelCreateEventFlag(EventFlag** out, const char* name, uint32_t attr, uint64_t init, const void*) {
     if (!out) return sceError(ps4errno::kEINVAL);
-    *out = new EventFlag{{}, {}, init, (attr & 0x20) == 0, 0, name ? name : ""};
+    EventFlag* f = gDeadEventFlags.reuse();
+    if (!f) f = new EventFlag;
+    {
+        std::lock_guard lock(f->m);
+        f->bits = init, f->single = (attr & 0x20) == 0, f->waiters = 0, f->name = name ? name : "";
+    }
+    *out = f;
     return 0;
 }
 int32_t sceKernelDeleteEventFlag(EventFlag* f) {
-    delete f;
+    if (f) gDeadEventFlags.bury(f);
     return 0;
 }
 int32_t sceKernelSetEventFlag(EventFlag* f, uint64_t bits) {
@@ -439,8 +475,8 @@ int32_t sceKernelSetEventFlag(EventFlag* f, uint64_t bits) {
     {
         std::lock_guard lock(f->m);
         f->bits |= bits;
+        f->cv.notify_all();
     }
-    f->cv.notify_all();
     return 0;
 }
 int32_t sceKernelClearEventFlag(EventFlag* f, uint64_t keep) {
