@@ -114,7 +114,9 @@ folder, and Play starts it straight away (`--play --game=<dump>`). Everything th
 The launcher has **Play**, **Settings** (the in-game PC Settings: the same `lpn-display.ini`, so a
 change in one shows in the other) and **Check for Updates**, drawn as the desktop's own buttons in
 its UI font (Segoe UI on Windows, fontconfig's sans-serif on Linux, else the shipped Liberation
-Sans, as on SteamOS 3). Skip Intro Logos is in Settings, on the Extras tab. The gear at the bottom
+Sans, as on SteamOS 3). Skip Intro Logos and Skip Launcher are in Settings, on the Extras tab. With
+Skip Launcher on (`skip_launcher = on` in `lpn-display.ini`), the launcher starts the game at once;
+start it with `--launcher`, or hold Shift as it starts on Windows, to see it again. The gear at the bottom
 right opens Tools.
 
 Settings opens a separate window of the desktop's own controls, in tabs (Display, Graphics,

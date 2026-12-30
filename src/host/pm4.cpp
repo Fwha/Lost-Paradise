@@ -740,15 +740,15 @@ void timeline(const char* fmt, ...) {
 }
 
 void addDrawListener(DrawListener* l) { gListeners.push_back(l); }
-void notifySubmitEnd() {
+void notifySubmitEnd(bool frameEndFollows) {
     Stage w;
     w.analyze = [] {
         if (timelineOn()) timeline("analysis: submission analysed");
         for (DrawListener* l : gListeners) l->onAnalyzeSubmitEnd();
     };
-    w.record = [] {
+    w.record = [frameEndFollows] {
         if (timelineOn()) timeline("rec: submission recorded");
-        for (DrawListener* l : gListeners) l->onSubmitEnd();
+        for (DrawListener* l : gListeners) l->onSubmitEnd(frameEndFollows);
     };
     queueStage(std::move(w));
 }

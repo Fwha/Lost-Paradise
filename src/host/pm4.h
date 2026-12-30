@@ -61,7 +61,9 @@ public:
     // A draw through the geometry shader pipeline (export, geometry and copy shaders), which is
     // not rendered yet: it gets this instead of onDraw (and no analysis).
     virtual void onGeometryShaderDraw(const DrawCall&, const GpuRegs&) {}
-    virtual void onSubmitEnd() {} // a submission's command buffers have all been processed
+    // A submission's command buffers have all been processed. frameEndFollows: a flip's
+    // onFrameEnd is queued right behind it (sceGnmSubmitAndFlipCommandBuffers).
+    virtual void onSubmitEnd(bool frameEndFollows) { (void)frameEndFollows; }
     virtual void onFrameEnd() {}
     // Runs `fn` once the GPU work handed over so far has finished, for fences and interrupts
     // that must not fire before it. False when the listener runs work synchronously (the
@@ -92,7 +94,7 @@ public:
     }
 };
 void addDrawListener(DrawListener* l);
-void notifySubmitEnd();
+void notifySubmitEnd(bool frameEndFollows = false);
 void notifyFrameEnd();
 
 void executePm4(const uint32_t* cmds, uint32_t numDwords, Pm4Stats* stats);

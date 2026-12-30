@@ -574,6 +574,7 @@ struct Import {
     uint64_t start = 0, end = 0;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    uint64_t lastUse = 0; // the last frame a lookup found it (see evictImports); written through atomic_ref
 };
 
 struct ShaderModule {
@@ -661,7 +662,7 @@ struct Profiler {
     uint64_t switchMiss[6] = {}; // other shaders not switched to: no slot, slot stale, state, sampled, resources, index
     uint64_t depthJoins = 0, depthOnly = 0; // depth-only draws that joined the open pass, of all depth-only ones
     std::unordered_map<uint32_t, uint64_t> fastCtx; // the context registers that differed
-    uint64_t barriers = 0, calls = 0, fastDraws = 0, analysisHits = 0, repeats = 0, analyses = 0, passes = 0, texChecks = 0, texUploads = 0, texBytes = 0, flushes = 0, dmas = 0, dmaBytes = 0, pipelinesMade = 0, pipelineWaits = 0, vramCopies = 0, vramCopyBytes = 0, imageMisses = 0, imageGens = 0, resolvedAhead = 0;
+    uint64_t barriers = 0, calls = 0, fastDraws = 0, analysisHits = 0, repeats = 0, analyses = 0, passes = 0, texChecks = 0, texUploads = 0, texBytes = 0, flushes = 0, dmas = 0, dmaBytes = 0, pipelinesMade = 0, pipelineWaits = 0, vramCopies = 0, vramCopyBytes = 0, imageMisses = 0, imageGens = 0, resolvedAhead = 0, ringCopies = 0, ringCopyBytes = 0;
     // VRAM copies: allocations, evictions run, copies they freed, and evictions that found nothing to free.
     uint64_t vramAllocs = 0, vramEvicts = 0, vramFreed = 0, vramEvictsEmpty = 0;
     // Render passes by how many draws they hold (1-15, 16-127, 128-1023, 1024+): passes, and the
@@ -840,7 +841,7 @@ public:
             VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
             VK_CHECK(vkCreateFence(vk_.device, &fci, nullptr, &b.fence));
             b.ring = createHostBuffer(kRingSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                       &b.ringMemory, &b.ringPtr);
             if (!b.ring) return false;
         }
@@ -1222,11 +1223,37 @@ public:
                                    d.kind == DrawCall::kDispatch, R().prof_.passes != passesBefore, d.count});
         }
         if (++R().drawsSinceHandOff_ >= 32) handOff(); // the command thread trails by a few draws
-        if (flushDraws_ && R().recording_ && ++R().drawsSinceFlush_ >= flushDraws_) flush();
+        if (cutSubmissions() && R().recording_ && ++R().drawsSinceFlush_ >= flushDraws_) flush();
     }
     // Every 1,000 draws: at 400, the 6,350 draws looking up the steps after New Game made 16
     // batches a frame, and with kBatches in flight the recorder waited on the GPU (80 fps, 90 at 1,000).
     const uint32_t flushDraws_ = getenv("LPN_FLUSH_DRAWS") ? std::atoi(getenv("LPN_FLUSH_DRAWS")) : 1000;
+    // Whether a frame's draws are cut into extra submissions (flushDraws_). Not while submissions
+    // are slow (amdgpu with much imported memory, see importEvictOn): each one took several ms of
+    // the command thread, so fewer of them cost less than the GPU's earlier start gains.
+    bool cutSubmissions() const { return flushDraws_ && !slowSubmits_.load(std::memory_order_relaxed); }
+    static constexpr uint64_t kSlowSubmitNs = 1'500'000, kFastSubmitNs = 500'000;
+    std::atomic<uint64_t> submits_{0}, submitNs_{0}, windowSubmits_{0}, windowSubmitNs_{0};
+    uint64_t submitAvgNs_ = 0; // the command thread's running average
+    // LPN_SLOW_SUBMITS=1: as if submissions were slow from the start (to try that path on any GPU).
+    const bool forceSlowSubmits_ = getenv("LPN_SLOW_SUBMITS") && *getenv("LPN_SLOW_SUBMITS") == '1';
+    std::atomic<bool> slowSubmits_{forceSlowSubmits_};
+    // On the command thread, after each vkQueueSubmit.
+    void noteSubmit(uint64_t ns) {
+        if (submits_.fetch_add(1, std::memory_order_relaxed) == 0 && forceSlowSubmits_)
+            std::fprintf(stderr, "[gpu] LPN_SLOW_SUBMITS=1: one submission a frame, the picture a frame later\n");
+        submitNs_.fetch_add(ns, std::memory_order_relaxed);
+        submitAvgNs_ = submitAvgNs_ ? (submitAvgNs_ * 15 + ns) / 16 : ns;
+        const bool slow = slowSubmits_.load(std::memory_order_relaxed);
+        if (!slow && submitAvgNs_ > kSlowSubmitNs) {
+            slowSubmits_.store(true, std::memory_order_relaxed);
+            std::fprintf(stderr, "[gpu] submissions take %.1f ms each (%" PRIu64 " MB of imported memory): one submission a frame, the picture a frame later\n",
+                         submitAvgNs_ / 1e6, importedBytes_.load(std::memory_order_relaxed) >> 20);
+        } else if (slow && !forceSlowSubmits_ && submitAvgNs_ < kFastSubmitNs) {
+            slowSubmits_.store(false, std::memory_order_relaxed);
+            std::fprintf(stderr, "[gpu] submissions take %.2f ms each again: draws are cut every %u\n", submitAvgNs_ / 1e6, flushDraws_);
+        }
+    }
 
     // Hands `a` back to the analysis thread however the draw ends.
     struct Recycle {
@@ -1359,8 +1386,11 @@ public:
         flush();
     }
 
-    void onSubmitEnd() override {
+    void onSubmitEnd(bool frameEndFollows) override {
         if (recordThreads_) dispatchSegment();
+        // Submitted with the frame's end, which comes next, while submissions are slow: each one
+        // cost ~11 ms on amdgpu with much memory imported, and a flip made two a frame (#203).
+        if (frameEndFollows && slowSubmits_.load(std::memory_order_relaxed)) return;
         std::lock_guard lock(m_);
         ProfScope ps(R().prof_, kProfRenderer);
         flush();
@@ -1399,6 +1429,7 @@ public:
         savePipelineCache();
         upscaleFrameEnd();
         evictImages();
+        evictImports();
         sweepVram();
         trace_ = false; // recorder threads read it (a traced frame is recorded here, in order)
         compareReport();
@@ -1623,16 +1654,19 @@ public:
             std::fprintf(stderr, "[prof] t=%.1f native draws %.0f (%.0f declined, %.0f started over): building %.2f ms, recording %.2f ms, in all %.2f ms (summed) per frame\n",
                          profile::seconds(), R().prof_.native[0] / n, R().prof_.native[1] / n, R().prof_.native[2] / n,
                          R().prof_.native[3] / 1e6 / n, R().prof_.native[4] / 1e6 / n, R().prof_.native[5] / 1e6 / n);
-        std::fprintf(stderr, "[prof] t=%.1f VRAM copies %zu: %.1f allocations, %.2f evictions (%.1f freed, %.2f found none) per frame\n",
+        std::fprintf(stderr, "[prof] t=%.1f VRAM copies %zu: %.1f allocations, %.2f evictions (%.1f freed, %.2f found none) per frame; ring copies %.0f (%.2f MB) per frame\n",
                      profile::seconds(), vram_.size(), R().prof_.vramAllocs / n, R().prof_.vramEvicts / n, R().prof_.vramFreed / n,
-                     R().prof_.vramEvictsEmpty / n);
+                     R().prof_.vramEvictsEmpty / n, R().prof_.ringCopies / n, R().prof_.ringCopyBytes / n / 1e6);
         {
             const uint64_t si = syncImports_ - windowSyncImports_, sn = syncImportNs_ - windowSyncImportNs_;
             const uint64_t ai = aheadImports_ - windowAheadImports_, an = aheadImportNs_ - windowAheadImportNs_;
             windowSyncImports_ += si, windowSyncImportNs_ += sn, windowAheadImports_ += ai, windowAheadImportNs_ += an;
-            std::fprintf(stderr, "[prof] t=%.1f memory imports %zu: %" PRIu64 " by draws (%.1f ms), %" PRIu64 " ahead (%.1f ms; %" PRIu64 " MB so far, %" PRIu64 " MB waiting)\n",
-                         profile::seconds(), imports_.size(), si, sn / 1e6, ai, an / 1e6, aheadImportBytes_.load() >> 20,
-                         aheadPending_.load() >> 20);
+            const uint64_t su = submits_.load() - windowSubmits_, sun = submitNs_.load() - windowSubmitNs_;
+            windowSubmits_ += su, windowSubmitNs_ += sun;
+            std::fprintf(stderr, "[prof] t=%.1f memory imports %zu (%" PRIu64 " MB): %" PRIu64 " by draws (%.1f ms), %" PRIu64 " ahead (%.1f ms; %" PRIu64 " MB so far, %" PRIu64 " MB waiting); %.1f submissions per frame, %.2f ms each%s, %zu images\n",
+                         profile::seconds(), imports_.size(), importedBytes_.load() >> 20, si, sn / 1e6, ai, an / 1e6,
+                         aheadImportBytes_.load() >> 20, aheadPending_.load() >> 20, su / n, su ? sun / 1e6 / su : 0.0,
+                         slowSubmits_.load() ? " (slow: draws not cut)" : "", textures_.size() + colors_.size() + depths_.size());
         }
         if (const gcn::ReplayStats rs = gcn::takeReplayStats(); rs.planned)
             std::fprintf(stderr, "[prof] t=%.1f fast replays %.0f per frame, %.0f%% of their trace steps run directly (%.0f of %.0f); %" PRIu64 " differed from a full replay, %" PRIu64 " changed memory\n",
@@ -1679,15 +1713,19 @@ public:
         // Mid-submission, the copy rides in the batch being recorded: flushing it here would split
         // the game's frame and leave the recorder waiting on its own first half.
         const bool riding = R().recording_;
+        // While submissions are slow (#203: ~11 ms each on amdgpu), the copy is not submitted on
+        // its own (the second submission of every frame) but goes with the next frame's: the
+        // picture shows a frame later. fetchDisplay has the recorder submit it if none comes.
+        const bool waits = !riding && slowSubmits_.load(std::memory_order_relaxed);
         begin();
         fullBarrier();
         VkBufferImageCopy r{};
         r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         r.imageExtent = {c.w, c.h, 1};
         rec([c = R().cmd_, im = s.img.image, buf = d.buf, r] { vkCmdCopyImageToBuffer(c, im, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &r); });
-        if (!riding) flush();
+        if (!riding && !waits) flush();
         std::lock_guard dl(doneMutex_);
-        c.seq = riding ? submitted_ + 1 : submitted_;
+        c.seq = riding || waits ? submitted_ + 1 : submitted_;
         return true;
     }
 
@@ -1706,6 +1744,18 @@ public:
     void fetchDisplay(const DisplayCopy& c, uint32_t width, uint32_t height, std::vector<uint32_t>& pixels) {
         {
             std::unique_lock lock(doneMutex_);
+            // A copy left to ride with the next frame (queueDisplay): if no frame comes soon (the
+            // game stopped drawing), the recorder submits it, in order with its own work.
+            if (!doneCv_.wait_for(lock, std::chrono::milliseconds(100), [&] { return completed_ >= c.seq; }) &&
+                submitted_ < c.seq) {
+                lock.unlock();
+                afterCommandsRecorded([this] {
+                    if (recordThreads_) dispatchSegment();
+                    std::lock_guard l(m_);
+                    flush();
+                });
+                lock.lock();
+            }
             doneCv_.wait(lock, [&] { return completed_ >= c.seq; });
         }
         const auto* src = static_cast<const uint8_t*>(displays_[c.slot].ptr);
@@ -2149,7 +2199,9 @@ private:
             VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
             si.commandBufferCount = 1;
             si.pCommandBuffers = &c;
+            const auto t0 = std::chrono::steady_clock::now();
             VK_CHECK(vkQueueSubmit(vk_.queue, 1, &si, b.fence));
+            noteSubmit(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
             if (timelineOn()) timeline("rec: batch submitted");
             {
                 std::lock_guard lock(doneMutex_);
@@ -2416,10 +2468,7 @@ private:
         if (mmap(at, size, PROT_READ | PROT_WRITE, flags, fd, 0) != MAP_FAILED) {
             std::memset(at, 0, size); // resident, for importRange's mincore check
             Import im;
-            if ((ok = importRange(uint64_t(at), uint64_t(at) + size, im))) {
-                vkDestroyBuffer(vk_.device, im.buffer, nullptr);
-                vkFreeMemory(vk_.device, im.memory, nullptr);
-            }
+            if ((ok = importRange(uint64_t(at), uint64_t(at) + size, im))) freeImport(im);
         }
         munmap(reserve, size + align);
         return ok;
@@ -2485,7 +2534,20 @@ private:
         VK_CHECK(vkBindBufferMemory(vk_.device, out.buffer, out.memory, 0));
         out.start = start;
         out.end = end;
+        out.lastUse = frameNow_.load(std::memory_order_relaxed);
+        importedBytes_.fetch_add(end - start, std::memory_order_relaxed);
         return true;
+    }
+    void freeImport(const Import& im) {
+        vkDestroyBuffer(vk_.device, im.buffer, nullptr);
+        vkFreeMemory(vk_.device, im.memory, nullptr);
+        importedBytes_.fetch_sub(im.end - im.start, std::memory_order_relaxed);
+    }
+    // Notes that a lookup found `im` this frame (any thread; a store only when the frame moved on).
+    void touchImport(const Import& im) const {
+        std::atomic_ref<uint64_t> use(const_cast<uint64_t&>(im.lastUse));
+        const uint64_t now = frameNow_.load(std::memory_order_relaxed);
+        if (use.load(std::memory_order_relaxed) != now) use.store(now, std::memory_order_relaxed);
     }
 
     // Importing guest memory is slow on some drivers (tens of ms a call on NVIDIA's Windows one: a
@@ -2611,10 +2673,10 @@ private:
             auto [it, fresh] = imports_.try_emplace(im.start, im);
             if (fresh) continue;
             if (it->second.end >= im.end) { // a draw imported as much there meanwhile: this one was never used
-                vkDestroyBuffer(vk_.device, im.buffer, nullptr);
-                vkFreeMemory(vk_.device, im.memory, nullptr);
+                freeImport(im);
             } else {
-                it->second = im; // the smaller one stays alive: recorded commands may name its buffer
+                retiredImports_.push_back(it->second); // recorded commands may name its buffer: freed later (evictImports)
+                it->second = im;
             }
         }
         return !ready.empty();
@@ -2628,6 +2690,7 @@ private:
         // level, at 8,000 draws a frame.
         const Import*& hit = R().importHits_[(addr / kImportGranule) % kImportHits];
         if (hit && hit->start <= addr && hit->end >= end) {
+            touchImport(*hit);
             buffer = hit->buffer;
             offset = addr - hit->start;
             return true;
@@ -2638,6 +2701,7 @@ private:
             --it;
             if (it->second.end >= end) {
                 hit = &it->second;
+                touchImport(*hit);
                 buffer = it->second.buffer;
                 offset = addr - it->first;
                 return true;
@@ -2647,6 +2711,7 @@ private:
             if (start > addr) break;
             if (im.end >= end) {
                 hit = &im;
+                touchImport(im);
                 buffer = im.buffer;
                 offset = addr - start;
                 return true;
@@ -2675,7 +2740,11 @@ private:
         syncImportNs_ += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         {
             std::unique_lock lock(cacheMutex_);
-            imports_[im.start] = im;
+            auto [it, fresh] = imports_.try_emplace(im.start, im);
+            if (!fresh) { // a smaller one started here: recorded commands may name its buffer, so it is freed later
+                retiredImports_.push_back(it->second);
+                it->second = im;
+            }
         }
         buffer = im.buffer;
         offset = addr - im.start;
@@ -7623,6 +7692,50 @@ void main() {
     // driver's allocation limit. At 1,500 (one allocation each) the overlook's ~1,500 live copies
     // churned: 10-65 evicted, allocated and copied again a frame, the worst frames at 37-40 fps.
     static constexpr size_t kVramEntries = 6000;
+    // Where imports are costly (importEvictOn: amdgpu), guest memory is copied rather than
+    // imported wherever it can be: an import takes whole 2 MB granules, so small buffers spread
+    // over the game's memory had ~1.3 GB imported in the open area (issue #203), and every
+    // submission then looked up all of it. There, small buffers get VRAM copies too (down to
+    // kCopyVramMin, with more copies kept), VRAM copies are filled from the upload ring, and a
+    // small buffer read once goes through the ring (ringCopy). LPN_COPY_GUEST=1/0 sets it.
+    static constexpr uint64_t kCopyVramMin = 256, kRingCopyMax = 64 << 10, kRingFillMax = 4ull << 20;
+    static constexpr size_t kCopyVramEntries = 24000;
+    bool copyGuest() const {
+        static const bool on = [&] {
+            if (!vramOn_) return false; // ring copies rely on gpuWritten, kept only with VRAM copies
+            bool want = importEvictOn();
+            if (const char* e = getenv("LPN_COPY_GUEST"); e && *e) want = *e != '0';
+            if (want) std::fprintf(stderr, "[gpu] small guest buffers are copied, not imported (imports are costly here)\n");
+            return want;
+        }();
+        return on;
+    }
+    uint64_t vramMin() const { return copyGuest() ? kCopyVramMin : kVramMin; }
+    size_t vramEntries() const { return copyGuest() ? kCopyVramEntries : kVramEntries; }
+    // Guest memory [base, base + size) read now into the upload ring, for a read-only binding that
+    // no GPU work writes. Never flushes (a draw may be part-recorded): false when the ring is short.
+    bool ringCopy(uint64_t base, uint64_t size, VkBuffer& buffer, VkDeviceSize& offset) {
+        if (!copyGuest() || !base || !size || size > kRingCopyMax || gpuWritten(base, size)) return false;
+        const VkDeviceSize bytes = (size + 3) & ~3ull;
+        if (!ringFits(bytes + storageAlign_)) return false;
+        const VkDeviceSize at = ringAlloc(bytes, storageAlign_);
+        if (!readGuest(base, static_cast<uint8_t*>(R().ringPtr_) + at, size)) return false;
+        buffer = R().ring_;
+        offset = at;
+        ++R().prof_.ringCopies, R().prof_.ringCopyBytes += size;
+        return true;
+    }
+    // Whether all of [base, base + size) is mapped (for a VRAM copy made without an import).
+    static bool mapped(uint64_t base, uint64_t size) {
+#ifdef _WIN32
+        return true;
+#else
+        const uint64_t lo = base & ~4095ull, hi = (base + size + 4095) & ~4095ull;
+        thread_local std::vector<unsigned char> residency;
+        residency.resize((hi - lo) / 4096);
+        return mincore(reinterpret_cast<void*>(lo), hi - lo, residency.data()) == 0;
+#endif
+    }
     // Sub-allocates VRAM copies from large blocks: first fit over each block's free ranges,
     // merged again on free. Freed from the completion thread, hence the mutex.
     class VramArena {
@@ -7759,7 +7872,7 @@ void main() {
     // A VRAM copy of [base, base + size) for reading, or false to read host memory.
     // inPass: only a copy already checked this frame, as nothing can be recorded (fastDraw).
     bool vramBuffer(uint64_t base, uint64_t size, VkBuffer& out, VkDeviceSize& off, bool inPass = false) {
-        if (!vramOn_ || size < kVramMin || size > kVramMax || base % 4 || size % 4) return false;
+        if (!vramOn_ || size < vramMin() || size > kVramMax || base % 4 || size % 4) return false;
         // The copy last found for this buffer, checked before the hash map (a miss per lookup).
         VramHit& hit = R().vramHits_[vramHitIndex(base, size)];
         VramBuffer* vp = nullptr;
@@ -7806,11 +7919,15 @@ void main() {
             if (fresh || cand->second == frame_) return false;
             CacheWork work(*this, kCacheVramNew);
             vramCandidates_.erase(cand);
-            VkBuffer imported;
-            VkDeviceSize at;
-            if (!guestBuffer(base, size, imported, at)) return false; // mapped (importedSample reads it directly)
+            if (copyGuest()) {
+                if (!mapped(base, size)) return false; // importedSample reads it directly
+            } else {
+                VkBuffer imported;
+                VkDeviceSize at;
+                if (!guestBuffer(base, size, imported, at)) return false; // mapped (importedSample reads it directly)
+            }
             std::unique_lock lock(cacheMutex_);
-            if (vram_.size() >= kVramEntries) evictVram();
+            if (vram_.size() >= vramEntries()) evictVram();
             vp = vram_.emplace(std::make_pair(base, size), std::make_unique<VramBuffer>()).first->second.get();
             hit = {base, size, vp};
         }
@@ -7855,9 +7972,14 @@ void main() {
             }
             v.sample = smp;
             if (!v.buf || changed) {
-                VkBuffer src;
-                VkDeviceSize soff;
-                if (!guestBuffer(base, size, src, soff)) return false;
+                VkBuffer src = VK_NULL_HANDLE;
+                VkDeviceSize soff = 0;
+                // From the upload ring rather than an import (copyGuest). On the main recorder only
+                // when its ring has room: a flush there would split the draw being resolved (a
+                // recorder thread's copy goes to pro_, whose full ring just starts another prologue).
+                bool fromRing = copyGuest() && size <= kRingFillMax;
+                if (fromRing && !R().worker_) fromRing = ringFits(size + 16);
+                if (!fromRing && !guestBuffer(base, size, src, soff)) return false;
                 if (!v.buf) {
                     std::unique_lock lock(cacheMutex_);
                     if (!allocVram(v)) return false;
@@ -7868,6 +7990,12 @@ void main() {
                 {
                     Prologue pg(*this); // on a recorder thread: ahead of the segments
                     begin();
+                    if (fromRing) { // from the upload ring, not an import (copyGuest)
+                        soff = ringAlloc(size, 16);
+                        src = R().ring_;
+                        if (!readGuest(base, static_cast<uint8_t*>(R().ringPtr_) + soff, size))
+                            std::memset(static_cast<uint8_t*>(R().ringPtr_) + soff, 0, size);
+                    }
                     fullBarrier();
                     const VkBufferCopy bc{soff, 0, size};
                     rec([c = R().cmd_, src, dst = v.buf, bc] { vkCmdCopyBuffer(c, src, dst, 1, &bc); });
@@ -7965,6 +8093,55 @@ void main() {
         }
         sweepCv_.notify_one();
     }
+    // ---- import eviction -----------------------------------------------------------------------
+    // Every kImportEvictEvery frames at a frame's end (m_ held exclusively, after the frame's
+    // flush, as evictImages): imports another one covers, those replaced by larger ones, and (where
+    // importEvictOn) those unused for kImportIdleFrames leave imports_. Recorded commands of the
+    // frames just past may still name their buffers, so they are freed at the next run, after
+    // the GPU is done with the batches then in flight. A later draw imports the memory again.
+    void evictImports() {
+        if (frame_ % kImportEvictEvery != kImportEvictEvery / 2) return;
+        std::vector<Import> freeing = std::move(evictedImports_);
+        evictedImports_.clear();
+        size_t covered = 0, idle = 0;
+        {
+            std::unique_lock lock(cacheMutex_);
+            evictedImports_ = std::move(retiredImports_);
+            retiredImports_.clear();
+            const bool evictIdle = importEvictOn();
+            uint64_t coveredTo = 0; // the furthest end of the imports kept so far (which start no later)
+            for (auto it = imports_.begin(); it != imports_.end();) {
+                const Import& im = it->second;
+                const bool isCovered = coveredTo >= im.end;
+                const bool isIdle = evictIdle && im.lastUse + kImportIdleFrames < frame_;
+                if (!isCovered && !isIdle) {
+                    coveredTo = std::max(coveredTo, im.end);
+                    ++it;
+                    continue;
+                }
+                ++(isCovered ? covered : idle);
+                evictedImports_.push_back(im);
+                it = imports_.erase(it);
+            }
+            if (covered || idle) {
+                // Remembered lookups may name one that left (and point into imports_).
+                rec0_.importHits_.fill(nullptr);
+                pro_.importHits_.fill(nullptr);
+                for (auto& w : workerRecs_) w->importHits_.fill(nullptr);
+                bufferEpoch_.fetch_add(1, std::memory_order_release); // buffers resolved ahead
+            }
+        }
+        if (!freeing.empty())
+            R().afterFlush_.push_back([this, freeing = std::move(freeing)] {
+                for (const Import& im : freeing) freeImport(im);
+            });
+        if (covered + idle >= 4)
+            std::fprintf(stderr, "[gpu] frame %" PRIu64 ": %zu memory imports left (%zu covered by others, %zu unused for %" PRIu64
+                                 " frames); %zu remain, %" PRIu64 " MB imported\n",
+                         frame_, covered + idle, covered, idle, kImportIdleFrames, imports_.size(),
+                         importedBytes_.load(std::memory_order_relaxed) >> 20);
+    }
+
     // ---- image eviction ------------------------------------------------------------------------
     // Every T# the game binds keeps an image, and every address it renders to a surface, so a long
     // session kept piling them up: a tester's 5 GB card ran out after ~2 hours of play (vkAllocateMemory
@@ -8200,7 +8377,8 @@ void main() {
         BufferRange r;
         VkDeviceSize off = 0;
         if (b.store && b.known) gpuWrites(b.base(), size);
-        if (b.known && ((!b.store && vramBuffer(b.base(), size, r.buffer, off, inPass)) || guestBuffer(b.base(), size, r.buffer, off))) {
+        if (b.known && ((!b.store && (vramBuffer(b.base(), size, r.buffer, off, inPass) || ringCopy(b.base(), size, r.buffer, off))) ||
+                        guestBuffer(b.base(), size, r.buffer, off))) {
             if (raceCheck_) b.store ? noteWrite(b.base(), size) : noteRead(b.base(), size, 'b');
             r.offset = off & ~(storageAlign_ - 1);
             r.byteOffset = uint32_t(off - r.offset);
@@ -8392,7 +8570,7 @@ void main() {
             const uint64_t base = b.base(), size = bindSize(b);
             VkBuffer buf = VK_NULL_HANDLE;
             VkDeviceSize off = 0;
-            if (vramOn_ && size >= kVramMin && size <= kVramMax && base % 4 == 0 && size % 4 == 0) {
+            if (vramOn_ && size >= vramMin() && size <= kVramMax && base % 4 == 0 && size % 4 == 0) {
                 auto it = vram_.find({base, size});
                 if (it == vram_.end()) continue; // the recorder decides on a copy
                 VramBuffer* v = it->second.get();
@@ -8423,6 +8601,7 @@ void main() {
         for (auto it = imports_.upper_bound(addr); it != imports_.begin();) {
             --it;
             if (it->second.end >= addr + size) {
+                touchImport(it->second);
                 buffer = it->second.buffer;
                 offset = addr - it->first;
                 return true;
@@ -9431,6 +9610,7 @@ void main() {
         if (d.kind == DrawCall::kIndexed) {
             const uint32_t isz = r.indexType ? 4 : 2;
             if (!vramBuffer(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset) &&
+                !ringCopy(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset) &&
                 !guestBuffer(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset)) {
                 if (again()) goto retry;
                 return;
@@ -9694,6 +9874,7 @@ void main() {
         if (d.kind == DrawCall::kIndexed) {
             const uint32_t isz = r.indexType ? 4 : 2;
             if (!vramBuffer(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset, true) &&
+                !ringCopy(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset) &&
                 !guestBuffer(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset))
                 return miss(5);
         }
@@ -9848,6 +10029,7 @@ void main() {
         if (d.kind == DrawCall::kIndexed) {
             const uint32_t isz = r.indexType ? 4 : 2;
             if (!vramBuffer(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset, true) &&
+                !ringCopy(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset) &&
                 !guestBuffer(d.indexAddr, uint64_t(d.indexOffset + d.count) * isz, indexBuffer, indexOffset))
                 return miss(kFastIndex);
         }
@@ -10426,7 +10608,27 @@ void main() {
     uint64_t frameNs_[kProfCount] = {}, frameAnalyses_ = 0, framePipelines_ = 0;
     uint64_t windowSyncImports_ = 0, windowSyncImportNs_ = 0, windowAheadImports_ = 0, windowAheadImportNs_ = 0;
 
-    std::map<uint64_t, Import> imports_; // never erased while rendering: importHits_ points into it
+    std::map<uint64_t, Import> imports_; // erased only by evictImports (m_ held exclusively), which clears importHits_
+    std::vector<Import> retiredImports_;  // replaced by larger ones (cacheMutex_ held): freed by evictImports
+    std::vector<Import> evictedImports_;  // taken out by the last evictImports: freed by the next one
+    std::atomic<uint64_t> importedBytes_{0}; // every live import's size (read by the [prof] lines)
+    // Imported memory is pinned (userptr) memory on amdgpu, and the kernel looks up every page of
+    // every userptr allocation again at each submission (amdgpu_cs_parser_bos): with hundreds of
+    // MB imported, a submission took several ms of the command thread, which then ran flat out
+    // (issue #203: 16 fps in open areas on an RX 9070 XT, the GPU busy 8 ms a frame). So there,
+    // imports no draw has used for a while are freed. LPN_IMPORT_EVICT=1/0 sets it.
+    static constexpr uint64_t kImportIdleFrames = 600, kImportEvictEvery = 300;
+    bool importEvictOn() const {
+        static const bool on = [&] {
+            if (const char* e = getenv("LPN_IMPORT_EVICT"); e && *e) return *e != '0';
+#ifdef _WIN32
+            return false;
+#else
+            return vk_.props.vendorID == 0x1002; // AMD: amdgpu, RADV or AMDVLK
+#endif
+        }();
+        return on;
+    }
     static constexpr size_t kImportHits = 64;
     std::unordered_map<uint64_t, Surface> colors_, depths_;
     std::unordered_map<uint64_t, Metadata> metadata_; // by HTILE/CMASK address
@@ -10640,7 +10842,8 @@ private:
         cai.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
         cai.commandBufferCount = 1;
         if (vkAllocateCommandBuffers(vk_.device, &cai, &sl->cmd) != VK_SUCCESS) return nullptr;
-        sl->ring = createHostBuffer(ringSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &sl->mem, &sl->ptr);
+        sl->ring = createHostBuffer(ringSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                    &sl->mem, &sl->ptr);
         if (!sl->ring) return nullptr;
         sl->size = ringSize;
         return sl;
@@ -10849,7 +11052,7 @@ private:
         });
         handOff();
         R().drawsSinceFlush_ += uint32_t(n);
-        if (flushDraws_ && R().drawsSinceFlush_ >= flushDraws_) flush();
+        if (cutSubmissions() && R().drawsSinceFlush_ >= flushDraws_) flush();
     }
     // On the command thread: once the segment is recorded, the uploads queued so far, then it.
     void executeSegment(VkCommandBuffer c, uint32_t batch, Segment& g) {
@@ -10909,7 +11112,7 @@ private:
                                       &Profiler::dmaBytes, &Profiler::pipelinesMade, &Profiler::pipelineWaits, &Profiler::vramCopies,
                                       &Profiler::vramCopyBytes, &Profiler::imageMisses, &Profiler::imageGens, &Profiler::resolvedAhead,
                                       &Profiler::vramAllocs, &Profiler::vramEvicts, &Profiler::vramFreed, &Profiler::vramEvictsEmpty,
-                                      &Profiler::segments, &Profiler::drains, &Profiler::drainNs, &Profiler::workerNs, &Profiler::aheadNs, &Profiler::sharedDraws, &Profiler::sharedRetries, &Profiler::locks, &Profiler::lockWaits, &Profiler::lockNs})
+                                      &Profiler::ringCopies, &Profiler::ringCopyBytes, &Profiler::segments, &Profiler::drains, &Profiler::drainNs, &Profiler::workerNs, &Profiler::aheadNs, &Profiler::sharedDraws, &Profiler::sharedRetries, &Profiler::locks, &Profiler::lockWaits, &Profiler::lockNs})
             a.*f += std::exchange(b.*f, 0);
         a.largestPass = std::max(a.largestPass, std::exchange(b.largestPass, 0));
         for (auto& [k, v] : b.fastCtx) a.fastCtx[k] += v;
