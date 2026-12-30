@@ -220,6 +220,7 @@ int main(int argc, char** argv) {
     host::setFpsCap(fpsCap >= 0 ? fpsCap : host::displaySettings().fps);
     if (host::prepareFrameClock(*modules[0])) host::setFrameClock(int(fpsCap >= 0 ? fpsCap : host::displaySettings().fps));
     host::patchInputHistory(*modules[0]);
+    host::patchTitleStart(*modules[0]);
     if (host::patchTitleMenu(*modules[0])) host::patchPauseMenu(*modules[0]);
     {
         uint32_t w, h; // with the Aspect Ratio's width
