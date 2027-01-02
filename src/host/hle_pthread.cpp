@@ -172,6 +172,9 @@ struct MutexAttr {
 struct Mutex {
     pthread_mutex_t m;
     std::string name;
+    // How many times it is locked. Only the holder changes it, so no atomic read-modify-write.
+    std::atomic<int32_t> held{0};
+    void addHeld(int32_t n) { held.store(held.load(std::memory_order_relaxed) + n, std::memory_order_relaxed); }
 };
 
 Mutex* newMutex(const MutexAttr* a, const char* name) {
@@ -216,7 +219,11 @@ int32_t scePthreadMutexInit(Mutex** slot, MutexAttr** attr, const char* name) {
     return 0;
 }
 int32_t scePthreadMutexDestroy(Mutex** slot) {
-    if (!slot || !*slot) return sceError(ps4errno::kEINVAL);
+    if (!slot || uintptr_t(*slot) <= 16) return sceError(ps4errno::kEINVAL);
+    // As on the PS4, a locked mutex is not destroyed. The SEGA AGES arcade games rely on it: their
+    // sound streams copy the handle, lock it, destroy the copy and unlock it at the end. Freeing
+    // it there corrupted the heap (issue #207). winpthreads does not check this itself.
+    if ((*slot)->held.load(std::memory_order_relaxed) > 0) return sceError(ps4errno::kEBUSY);
     pthread_mutex_destroy(&(*slot)->m);
     delete *slot;
     *slot = nullptr;
@@ -225,17 +232,28 @@ int32_t scePthreadMutexDestroy(Mutex** slot) {
 int32_t scePthreadMutexLock(Mutex** slot) {
     Mutex* m = getMutex(slot);
     if (!m) return sceError(ps4errno::kEINVAL);
-    if (pthread_mutex_trylock(&m->m) == 0) return 0;
+    if (pthread_mutex_trylock(&m->m) == 0) return m->addHeld(1), 0;
     WaitLog w{"mutex lock", -1, __builtin_frame_address(0)};
-    return ret(pthread_mutex_lock(&m->m));
+    const int e = pthread_mutex_lock(&m->m);
+    if (!e) m->addHeld(1);
+    return ret(e);
 }
 int32_t scePthreadMutexTrylock(Mutex** slot) {
     Mutex* m = getMutex(slot);
-    return m ? ret(pthread_mutex_trylock(&m->m)) : sceError(ps4errno::kEINVAL);
+    if (!m) return sceError(ps4errno::kEINVAL);
+    const int e = pthread_mutex_trylock(&m->m);
+    if (!e) m->addHeld(1);
+    return ret(e);
 }
 int32_t scePthreadMutexUnlock(Mutex** slot) {
     Mutex* m = getMutex(slot);
-    return m ? ret(pthread_mutex_unlock(&m->m)) : sceError(ps4errno::kEINVAL);
+    if (!m) return sceError(ps4errno::kEINVAL);
+    // Counted down while still held: once unlocked, another thread may lock or destroy it.
+    const bool counted = m->held.load(std::memory_order_relaxed) > 0;
+    if (counted) m->addHeld(-1);
+    const int e = pthread_mutex_unlock(&m->m);
+    if (e && counted) m->addHeld(1); // not this thread's to unlock
+    return ret(e);
 }
 
 // --- condition variables --------------------------------------------------------------
@@ -281,7 +299,11 @@ int32_t scePthreadCondDestroy(Cond** slot) {
 }
 int32_t scePthreadCondWait(Cond** c, Mutex** m) {
     WaitLog w{"cond wait", -1, __builtin_frame_address(0)};
-    return ret(pthread_cond_wait(&getCond(c)->c, &getMutex(m)->m));
+    Mutex* mx = getMutex(m);
+    mx->addHeld(-1); // the wait unlocks it
+    const int e = pthread_cond_wait(&getCond(c)->c, &mx->m);
+    mx->addHeld(1);
+    return ret(e);
 }
 int32_t scePthreadCondTimedwait(Cond** c, Mutex** m, uint32_t usec) {
     WaitLog w{"cond timedwait", usec, __builtin_frame_address(0)};
@@ -290,7 +312,11 @@ int32_t scePthreadCondTimedwait(Cond** c, Mutex** m, uint32_t usec) {
     ts.tv_sec += usec / 1000000;
     ts.tv_nsec += long(usec % 1000000) * 1000;
     if (ts.tv_nsec >= 1000000000) ts.tv_sec++, ts.tv_nsec -= 1000000000;
-    return ret(pthread_cond_timedwait(&getCond(c)->c, &getMutex(m)->m, &ts));
+    Mutex* mx = getMutex(m);
+    mx->addHeld(-1); // the wait unlocks it
+    const int e = pthread_cond_timedwait(&getCond(c)->c, &mx->m, &ts);
+    mx->addHeld(1);
+    return ret(e);
 }
 int32_t scePthreadCondSignal(Cond** c) { return ret(pthread_cond_signal(&getCond(c)->c)); }
 int32_t scePthreadCondBroadcast(Cond** c) { return ret(pthread_cond_broadcast(&getCond(c)->c)); }
