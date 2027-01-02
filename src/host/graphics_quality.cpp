@@ -104,31 +104,31 @@ bool patchDrawDistance(Module& eboot, int choice) {
 
 namespace {
 
-// 0x4889c0 makes an area's model instance (0xa596a0, into +0x18) once its resource (+0x10) and
-// the sub-resources (+0x8, count at +0x20) say they are loaded (byte 0xa == 1). The instance
-// reads the resource's model at +0x148 and that model's data at +8 (bone count at +0x62)
-// without a check. Issue #215: after the Chapter 1 scene, with Draw Distance on Far, a resource
-// came up loaded with no model there and the game crashed reading address 0x8. Such a resource
-// is treated here as not loaded yet, as the game's own check does: the instance is left unmade
-// and the next frame tries again.
+// 0x4889c0 makes the instance (0xa596a0, into +0x18) of an area's animated model once its
+// resource (+0x10) has loaded (byte 0xa == 1). The resource (vtable 0x2308038) makes its model
+// (+0x148) in steps kept at +0x35f. Step 6 is "could not be made", but its ready check (0x474c60)
+// answers yes there too, so that the area does not wait forever, and the instance then reads the
+// missing model: the crash at 0xa59708 in issue #215. All else that uses the instance checks for
+// none, as after a failed file read, so none is made here. An area goes through this once: the
+// model stays out until the area is loaded again.
 constexpr uint32_t kMakeAreaModel = 0x4889c0;
 void (LPN_GUEST* gMakeAreaModel)(uint8_t*) = nullptr;
-std::atomic<bool> gSkipLogged{false};
+std::atomic<int> gSkipsLogged{0};
+
+uint8_t* pointerAt(const uint8_t* p) {
+    uint8_t* v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
 
 void makeAreaModel(uint8_t* self) {
-    uint8_t* res = nullptr;
-    std::memcpy(&res, self + 0x10, 8);
-    uint8_t* made = nullptr;
-    std::memcpy(&made, self + 0x18, 8);
-    if (res && !made && res[0xa] == 1) {
-        uint8_t* model = nullptr;
-        std::memcpy(&model, res + 0x148, 8);
-        uint8_t* data = nullptr;
-        if (model) std::memcpy(&data, model + 8, 8);
-        if (!data) {
-            if (!gSkipLogged.exchange(true))
-                std::fprintf(stderr, "[graphics] area model %p loaded without its model data: left for a later frame (#215)\n",
-                             static_cast<void*>(res));
+    const uint8_t* res = pointerAt(self + 0x10);
+    if (res && res[0xa] == 1 && !pointerAt(self + 0x18)) {
+        const uint8_t* model = pointerAt(res + 0x148);
+        if (!model || !pointerAt(model + 8)) {
+            if (gSkipsLogged.fetch_add(1) < 16)
+                std::fprintf(stderr, "[graphics] area model \"%.259s\" could not be made (step %d, %s): left out\n",
+                             reinterpret_cast<const char*>(res + 0x154), res[0x35f], model ? "no mesh" : "no model");
             return;
         }
     }
