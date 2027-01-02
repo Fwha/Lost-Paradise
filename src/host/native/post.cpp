@@ -2952,12 +2952,7 @@ private:
         return true;
     }
 
-    bool decline(int role,const char* why) {
-        std::lock_guard lock(m_);
-        if (declined_[role].insert(why).second)
-            std::fprintf(stderr,"[native] post: %s left to the translated renderer (%s)\n",kRoles[role].ps,why);
-        return false;
-    }
+    bool decline(int role, const char* why) { return declined_.note(role, why); }
     VkPipeline pipeline(Gpu& gpu,int role,const Draw& d,uint32_t textures) {
         std::lock_guard lock(m_);
         const VkFormat format=d.color[0].format;
@@ -3151,7 +3146,7 @@ private:
     std::map<PipelineKey,VkPipeline> hazePipes_;
     VkDescriptorSetLayout hazeSets_[2]{};
     VkPipelineLayout hazeLayouts_[2]{};
-    std::set<std::string> declined_[kDither+1];
+    Declines declined_{"post", [](int role) -> const char* { return kRoles[role].ps; }, 16};
     static inline const bool kCompare=std::getenv("LPN_NATIVE_COMPARE")!=nullptr;
     static inline thread_local std::string info_;
 };

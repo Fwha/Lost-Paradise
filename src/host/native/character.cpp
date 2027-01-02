@@ -5450,13 +5450,7 @@ private:
         info_ = std::move(result);
     }
 
-    bool decline(int role, const char* why) {
-        std::lock_guard lock(m_);
-        if (declined_[role].insert(why).second && declined_[role].size() <= 16)
-            std::fprintf(stderr, "[native] character: a %s draw left to the translated renderer (%s)\n",
-                         kVariants[role - 1].ps, why);
-        return false;
-    }
+    bool decline(int role, const char* why) { return declined_.note(role, why); }
 
     VkPipeline pipeline(Gpu& gpu, int role, const Draw& d) {
         const auto& z = d.depthStencil;
@@ -5611,7 +5605,7 @@ private:
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     std::mutex m_;
-    std::set<std::string> declined_[kVariantCount + 1];
+    Declines declined_{"character", [](int role) -> const char* { return kVariants[role - 1].ps; }, 16};
     std::atomic<bool> logged_[kVariantCount + 1]{};
     std::shared_mutex offsetsMutex_;
     std::unordered_map<PairKey, std::vector<int64_t>, PairHash> offsets_;

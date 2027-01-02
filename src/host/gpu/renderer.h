@@ -61,6 +61,8 @@ int maxAnisotropy();
 // and the analysis workers' copies of guest pages (host memory).
 struct MemoryCounters {
     uint64_t images = 0, vramBuffers = 0, analysisPages = 0;
+    uint64_t imported = 0; // guest memory the GPU reads in place (the game's own, not more of it)
+    uint64_t programs = 0; // analysed shader programs the analysis workers keep
 };
 void memoryCounters(MemoryCounters& c);
 

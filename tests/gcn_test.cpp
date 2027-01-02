@@ -146,14 +146,21 @@ int main() {
         std::fprintf(stderr, "refresh did not re-target the program to another table\n");
         ++failures;
     }
+    gcn::Program kept = lp; // as the renderer keeps it: without its code
+    gcn::dropCode(kept);
+    if (!kept.code.empty() || !gcn::refresh(kept, ll, readLoads) || kept.buffers[0].base() != 0x10000 ||
+        !gcn::refresh(lp, ll, readLoads) || kept.data != lp.data) {
+        std::fprintf(stderr, "refresh without the code did not re-target the program\n");
+        ++failures;
+    }
     table[0][4] = 0; // the branch now skips the load
-    if (gcn::refresh(lp, ll, readLoads)) {
+    if (gcn::refresh(lp, ll, readLoads) || gcn::refresh(kept, ll, readLoads)) {
         std::fprintf(stderr, "refresh accepted a different branch\n");
         ++failures;
     }
     table[0][4] = 1;
     table[0][3] ^= 0x7; // another dst_sel: another translation
-    if (gcn::refresh(lp, ll, readLoads)) {
+    if (gcn::refresh(lp, ll, readLoads) || gcn::refresh(kept, ll, readLoads)) {
         std::fprintf(stderr, "refresh accepted a different buffer format\n");
         ++failures;
     }
@@ -364,6 +371,12 @@ int main() {
         const std::string glsl = gcn::translate(four, 0).glsl;
         const auto ctl = [](const gcn::Program& p) { return p.buffers.empty() ? 0u : p.data[p.buffers[0].data + 5]; };
         const auto word3 = [](const gcn::Program& p) { return p.buffers.empty() ? 0u : p.data[p.buffers[0].data + 4]; };
+        gcn::Program bare = four; // kept without its code, its format still comes with the draw
+        gcn::dropCode(bare);
+        if (!gcn::refresh(bare, vl, readFetch) || word3(bare) != vsharp[3]) {
+            std::fprintf(stderr, "vertex fetch: refresh without the code refused another mesh layout\n");
+            ++failures;
+        }
         const bool refreshed = gcn::refresh(four, vl, readFetch); // the float4 program, re-targeted to the float3 mesh
         if (four.fetchSlots != 1 || !four.calls.empty() || four.buffers.size() != 1 || three.key() != gcn::analyze(vl, readFetch).key() ||
             four.key() != three.key() || glsl != gcn::translate(three, 0).glsl || ctl(three) != (3u << 2) ||

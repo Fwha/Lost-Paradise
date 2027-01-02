@@ -2862,13 +2862,7 @@ public:
     std::string lastDrawInfo() const override { return info_; }
 
 private:
-    bool decline(const char* why) {
-        std::lock_guard lock(m_);
-        if (declined_.insert(why).second && declined_.size() <= 32)
-            std::fprintf(stderr,
-                         "[native] particle: a draw left to the translated renderer (%s)\n", why);
-        return false;
-    }
+    bool decline(const char* why) { return declined_.note(0, why); }
 
     VkPipeline pipeline(Gpu& gpu, int variant, const Draw& d) {
         const auto& z = d.depthStencil;
@@ -3037,7 +3031,7 @@ private:
     }
 
     std::mutex m_;
-    std::set<std::string> declined_;
+    Declines declined_{"particle", [](int) -> const char* { return "particle"; }, 32};
     std::atomic<bool> logged_[7]{};
     std::map<std::vector<uint32_t>, VkPipeline> pipes_;
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;

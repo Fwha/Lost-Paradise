@@ -147,6 +147,9 @@ struct Program {
     };
     std::vector<TraceStep> trace;
     PlanSlot plan; // `trace` pre-decoded, once it has been replayed (LPN_FAST_REPLAY)
+    // dropCode() ran: `code` is gone, and this holds formatInData() of each buffer.
+    bool codeDropped = false;
+    std::vector<uint8_t> bufferFormatInData;
 
     // Identifies the translation: equal keys translate to the same GLSL.
     std::string key() const;
@@ -179,6 +182,11 @@ uint32_t bufferWords(const Program& program, const BufferResource& b);
 // The dimension the translation declares image `im` with (a T# type code): the T#'s when it was
 // resolved, else worked out from the code before the instruction.
 uint32_t imageDimension(const Program& program, const ImageResource& im);
+
+// Frees what only translating a program needs (its decoded code, labels and calls: about two
+// thirds of its memory), for one kept to be replayed. replay(), adopt() and refresh() work as
+// before; key(), translate(), serialize() and imageDimension() need the code, so come first.
+void dropCode(Program& program);
 
 // `readCode` fetches instructions, `readData` scalar loads.
 Program analyze(const LaunchState& launch, const ReadMemory& readCode, const ReadMemory& readData);

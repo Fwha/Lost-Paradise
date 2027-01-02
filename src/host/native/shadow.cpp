@@ -494,14 +494,7 @@ private:
         return true;
     }
 
-    // Logs each reason once.
-    bool decline(int role, const char* why) {
-        std::lock_guard lock(m_);
-        if (declined_[role].insert(why).second && declined_[role].size() <= 16)
-            std::fprintf(stderr, "[native] shadow: a %s draw left to the translated renderer (%s)\n",
-                         role == kAlphaTest ? "ps_shadowmap_pt" : role == kSkin ? "vs_shadowmap_skin" : "ps_shadowmap", why);
-        return false;
-    }
+    bool decline(int role, const char* why) { return declined_.note(role, why); }
 
     // projection * rotation * (world + offset - camera), from the vertex shader's loads.
     // Null, or the constants that are missing.
@@ -623,7 +616,7 @@ private:
     std::atomic<bool> logged_[4] = {};
     // Recorder threads draw concurrently: the pipelines and logs are guarded.
     std::mutex m_;
-    std::set<std::string> declined_[4];
+    Declines declined_{"shadow", [](int role) -> const char* { return role == kAlphaTest ? "ps_shadowmap_pt" : role == kSkin ? "vs_shadowmap_skin" : "ps_shadowmap"; }, 16};
 };
 
 Shadow& shadowInstance() {

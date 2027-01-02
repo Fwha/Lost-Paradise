@@ -9,6 +9,7 @@
 #include "host/mem_report.h"
 
 #include "host/gpu/renderer.h"
+#include "host/native/native.h"
 #include "host/profile.h"
 
 #include <chrono>
@@ -38,14 +39,26 @@ constexpr uint64_t kGuestStart = 0x200000000ull, kGuestEnd = 0x10000000000ull; /
 
 struct Split {
     uint64_t direct = 0, guest = 0, heap = 0, gpu = 0, files = 0;
+    uint64_t combined = 0, large = 0; // Windows, within heap: see measure()
     uint64_t total() const { return direct + guest + heap + gpu + files; }
 };
 
 double gb(uint64_t b) { return double(b) / double(1ull << 30); }
 
 #ifdef _WIN32
+// What of the heap is the GPU driver's shows by two signs no lock or heap walk is needed for:
+// write-combined pages (memory the GPU reads), and allocations of 16 MB or more (the host's own
+// containers rarely get there, video memory blocks and their system copies do).
+constexpr uint64_t kLargeAllocation = 16ull << 20;
+
 bool measure(Split& s) {
     MEMORY_BASIC_INFORMATION mbi;
+    void* allocation = nullptr; // the one the regions walked belong to, and its committed heap bytes
+    uint64_t committed = 0;
+    auto endAllocation = [&] {
+        if (committed >= kLargeAllocation) s.large += committed;
+        committed = 0;
+    };
     for (uint8_t* p = nullptr; VirtualQuery(p, &mbi, sizeof mbi) == sizeof mbi;) {
         const uint64_t a = uint64_t(mbi.BaseAddress), n = mbi.RegionSize;
         if (mbi.State == MEM_COMMIT) {
@@ -53,12 +66,18 @@ bool measure(Split& s) {
             if (guest) (mbi.Type == MEM_MAPPED ? s.direct : s.guest) += n;
             else if (mbi.Type == MEM_IMAGE) s.files += n;
             else if (mbi.Type == MEM_MAPPED) s.gpu += n; // sections: mostly driver-shared memory
-            else s.heap += n;
+            else {
+                if (mbi.AllocationBase != allocation) endAllocation(), allocation = mbi.AllocationBase;
+                committed += n;
+                s.heap += n;
+                if (mbi.Protect & PAGE_WRITECOMBINE) s.combined += n;
+            }
         }
         const uint64_t next = a + n;
         if (next <= uint64_t(p)) break;
         p = reinterpret_cast<uint8_t*>(next);
     }
+    endAllocation();
     return true;
 }
 #else
@@ -113,7 +132,8 @@ void now(const char* why) {
     PROCESS_MEMORY_COUNTERS_EX pmc{};
     pmc.cb = sizeof pmc;
     if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof pmc))
-        std::snprintf(extra, sizeof extra, "; working set %.2f GB, private %.2f GB", gb(pmc.WorkingSetSize), gb(pmc.PrivateUsage));
+        std::snprintf(extra, sizeof extra, "; working set %.2f GB, private %.2f GB (in the heap: %.2f GB write-combined, %.2f GB in allocations of 16 MB or more)",
+                      gb(pmc.WorkingSetSize), gb(pmc.PrivateUsage), gb(s.combined), gb(s.large));
 #else
     const struct mallinfo2 mi = mallinfo2();
     std::snprintf(extra, sizeof extra, "; malloc %.2f GB in use, %.2f GB free in its pools", gb(mi.uordblks + mi.hblkhd), gb(mi.fordblks));
@@ -122,10 +142,11 @@ void now(const char* why) {
     render::memoryCounters(rc);
     std::fprintf(stderr,
                  "[mem] t=%.0f%s%s%s %.2f GB: game %.2f GB (direct %.2f of %.2f GB allocated, other %.2f), heap %.2f GB, gpu "
-                 "%.2f GB, files %.2f GB%s; analysis page copies %.2f GB (in the heap); images %.2f GB, vram buffers %.2f GB (in "
-                 "video memory)\n",
+                 "%.2f GB, files %.2f GB%s; analysis page copies %.2f GB (in the heap); %llu shader programs kept by the "
+                 "analysis; images %.2f GB, vram buffers %.2f GB (in video memory); %.2f GB of the game's imported\n",
                  profile::seconds(), why ? " (" : "", why ? why : "", why ? ")" : "", gb(s.total()), gb(s.direct + s.guest), gb(s.direct), gb(directMemoryAllocated()), gb(s.guest),
-                 gb(s.heap), gb(s.gpu), gb(s.files), extra, gb(rc.analysisPages), gb(rc.images), gb(rc.vramBuffers));
+                 gb(s.heap), gb(s.gpu), gb(s.files), extra, gb(rc.analysisPages), (unsigned long long)rc.programs, gb(rc.images),
+                 gb(rc.vramBuffers), gb(rc.imported));
 }
 
 void start() {
@@ -135,6 +156,7 @@ void start() {
         for (;;) {
             std::this_thread::sleep_for(std::chrono::seconds(30));
             now();
+            native::logFallbacks();
         }
     }).detach();
 }
