@@ -22,6 +22,11 @@ bool patchShadowMaps(Module& eboot, int size);
 // Near keeps rings 0-1, Far takes all of them. Returns false on an unexpected eboot.
 bool patchDrawDistance(Module& eboot, int choice);
 
+// Issue #215: the game makes an area's model instance (0x4889c0) once its resource says it is
+// loaded, and reads the resource's model without a check. This hook leaves the instance for a
+// later frame when that model, or its data, is missing. Returns false on an unexpected eboot.
+bool guardAreaModels(Module& eboot);
+
 // Geometry Quality: the most passers-by ("wanderers") the game keeps out at once. Its wanderer
 // manager makes a pool of 255 (127 off the main city) and caps those out each frame at
 // +0x5484: 255, or 127 in battle or a reduced mode (0xcf98f4). This lowers both caps to `size`
