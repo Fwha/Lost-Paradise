@@ -103,6 +103,9 @@ struct DisplaySettings {
     Upscaler upscaler = Upscaler::Off;
     UpscaleQuality upscaleQuality = UpscaleQuality::Quality;
     bool skipIntro = false; // fast-forward the boot logos to the title screen
+    // The launcher starts the game straight away instead of showing its window (launcher/main.cpp);
+    // lpn-launcher --launcher (or Shift held on Windows) shows it anyway.
+    bool skipLauncher = false;
     ButtonIcons buttonIcons = ButtonIcons::PlayStation; // as the game draws its own
     AspectRatio aspect = AspectRatio::Wide16x9;
     int anisotropy = 0; // one of kAnisoChoices

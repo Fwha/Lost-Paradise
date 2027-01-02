@@ -24,6 +24,8 @@ cp aerolib.csv "$APPDIR/usr/share/lost-paradise/"
 # Arial nor Liberation Sans (SteamOS 3).
 cp external/liberation-fonts/*.ttf external/liberation-fonts/LICENSE "$APPDIR/usr/share/lost-paradise/fonts/"
 cp packaging/AppRun packaging/lost-paradise.desktop packaging/lost-paradise.svg "$APPDIR/"
+# RecompLauncher reads its setup from the AppImage's root.
+cp recomplauncher.json "$APPDIR/"
 ln -sf lost-paradise.svg "$APPDIR/.DirIcon"
 
 TOOL="$BUILD/appimagetool-x86_64.AppImage"

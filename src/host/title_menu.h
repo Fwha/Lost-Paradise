@@ -28,6 +28,10 @@ class Module;
 // changed then).
 bool patchTitleMenu(Module& eboot);
 
+// Before relocation. Keeps the title from starting before its video is ready, which left it without
+// its logo and menu (issue #199).
+bool patchTitleStart(Module& eboot);
+
 // The next settings screen the game opens shows the PC settings (the pause menu's PC Settings).
 // Does nothing unless patchTitleMenu succeeded, as it hooks that screen.
 void openPcSettingsNext();

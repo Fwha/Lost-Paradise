@@ -1,14 +1,19 @@
 // lpn-launcher: a small window with Play and Settings in front of lpn-host.
 //
-// It runs in the install folder: the folder the AppImage is in ($APPIMAGE), else $LPN_HOME, else
-// the working directory (on Windows: $LPN_HOME, else the folder of the .exe). That folder holds game/CUSA12776 (common/game_dir.h), lpn-data,
+// It runs in the install folder: $RECOMPLAUNCHER_DATA when RecompLauncher starts it, else the
+// folder the AppImage is in ($APPIMAGE), else $LPN_HOME, else the working directory (on Windows:
+// $LPN_HOME, else the folder of the .exe). That folder holds game/CUSA12776 (common/game_dir.h), lpn-data,
 // lpn-display.ini and play.log, as for launch.sh. The settings are the in-game PC Settings: both
 // read and write lpn-display.ini (common/settings_file.h), so a change in either shows in the other.
 // Settings opens them in a window of the desktop's own controls (settings_dialog.h); from a
 // controller, or where that window cannot open (Linux without GTK 3), in the launcher's own screen.
 // Play replaces the launcher with lpn-host, its log going to play.log. Check for updates: updater.h.
+// Skip Launcher (skip_launcher in the ini) plays at once, without the window, unless the launcher
+// was started with --launcher (or, on Windows, with Shift held) or the game cannot start.
 // The gear at the bottom right opens Tools: unpacking a PS4 .pkg into the game folder (pkg/pkg.h),
 // picked with the desktop's file chooser (zenity or kdialog) or dropped on the window.
+// --game=<dump folder> plays that dump instead of the one in game/, and --play starts it without
+// showing the window (recomplauncher.json passes both); every other argument goes to lpn-host.
 #include "common/game_dir.h"
 #include "common/mods.h"
 #include "common/settings_file.h"
@@ -67,6 +72,8 @@ constexpr int kW = 1152, kH = 648;
 // Paths
 fs::path gInstall, gExeDir;
 std::string gGameDir, gHost, gNids;
+std::string gGameArg;               // --game=: the dump to play, in place of game/'s
+std::vector<std::string> gHostArgs; // the rest of the command line, passed on to lpn-host
 DisplaySettings gS;
 
 fs::path exeDir() {
@@ -81,7 +88,15 @@ fs::path exeDir() {
 #endif
 }
 
+// RecompLauncher (recomplauncher.json) sets these: it installs and updates the game itself, and
+// everything the game writes goes in its data folder.
+bool underRecompLauncher() {
+    const char* r = std::getenv("RECOMPLAUNCHER");
+    return r && !std::strcmp(r, "1");
+}
+
 fs::path installDir() {
+    if (const char* d = std::getenv("RECOMPLAUNCHER_DATA"); d && *d) return fs::absolute(d);
     if (const char* a = std::getenv("APPIMAGE"); a && *a) return fs::absolute(a).parent_path();
     if (const char* h = std::getenv("LPN_HOME"); h && *h) return fs::absolute(h);
 #ifdef _WIN32
@@ -104,6 +119,7 @@ void findFiles() {
     fs::create_directories(gInstall / host::kGameFolder, ec);
     fs::create_directories(gInstall / host::kModsFolder, ec);
     gGameDir = host::findGameDir(gInstall.string());
+    if (!gGameArg.empty()) gGameDir = fs::is_regular_file(fs::path(gGameArg) / "eboot.bin", ec) ? gGameArg : std::string();
     // In the AppImage: usr/bin/lpn-launcher, lpn-host beside it and usr/share/lost-paradise.
     // In a build tree: build/src/launcher, build/src/host and the repo's aerolib.csv.
 #ifdef _WIN32
@@ -141,6 +157,7 @@ const Row kRows[] = {
     {"Skip Intro Logos", "Go straight to the title screen when the game starts."},
     {"Button Icons", "Which controller's buttons to show. Auto matches your controller. Takes effect at the next start."},
     {"Compile Shaders", "Build every shader seen in earlier runs before the game starts, so they don't stutter in play. In Background: they build while you play."},
+    {"Skip Launcher", "Start the game straight away, without the launcher. To see it again: --launcher, Shift (Windows) or the ini."},
 };
 constexpr int kRowCount = int(sizeof kRows / sizeof kRows[0]);
 
@@ -180,6 +197,7 @@ std::string valueName(int row) {
     case 7: return host::kAnisoNames[anisoIndex()];
     case 8: return gS.skipIntro ? "On" : "Off";
     case 9: return host::kButtonIconNames[int(gS.buttonIcons)];
+    case 11: return gS.skipLauncher ? "On" : "Off";
     default: return gS.precompileShaders ? "At Startup" : "In Background";
     }
 }
@@ -221,6 +239,7 @@ void stepValue(int row, int d) {
     case 7: gS.anisotropy = host::kAnisoChoices[wrap(anisoIndex() + d, host::kAnisoCount)]; break;
     case 8: gS.skipIntro = !gS.skipIntro; break;
     case 10: gS.precompileShaders = !gS.precompileShaders; break;
+    case 11: gS.skipLauncher = !gS.skipLauncher; break;
     default: gS.buttonIcons = host::ButtonIcons(wrap(int(gS.buttonIcons) + d, host::kButtonIconChoices)); break;
     }
     save();
@@ -315,7 +334,7 @@ const Box kUpdate{kW - 224, 24, 200, 34};
 const Box kGear{kW - 84, kH - 60, 44, 44}; // the area that takes the click; the gear is drawn smaller in it
 // Settings screen
 const Box kPanel{176, 40, kW - 352, 512};
-constexpr int kRowY0 = 110, kRowH = 34;
+constexpr int kRowY0 = 110, kRowH = 32;
 Box rowBox(int r) { return {kPanel.x + 24, kRowY0 + r * kRowH, kPanel.w - 48, kRowH - 6}; }
 Box arrowBox(int r, bool right) {
     const Box b = rowBox(r);
@@ -665,9 +684,12 @@ void drawMain(int focus) {
     const launcher::UpdateStatus u = launcher::updateStatus();
     const bool busy = u.state == launcher::UpdateState::Checking || u.state == launcher::UpdateState::Downloading;
     const bool canApply = u.state == launcher::UpdateState::Available && launcher::canSelfUpdate();
-    nativeButton(kUpdate, canApply ? "Update to " + u.latest : "Check for Updates", focus == 2, canApply, !busy);
+    // Under RecompLauncher it installs the updates, so the button stays off.
+    const bool rl = underRecompLauncher();
+    nativeButton(kUpdate, canApply ? "Update to " + u.latest : "Check for Updates", focus == 2, canApply, !busy && !rl);
     SDL_SetRenderDrawBlendMode(gRen, SDL_BLENDMODE_BLEND);
-    const std::string line = u.message.empty() ? std::string("Version ") + launcher::version() : u.message;
+    const std::string line = rl ? std::string("Version ") + launcher::version() + ", kept up to date by RecompLauncher"
+                             : u.message.empty() ? std::string("Version ") + launcher::version() : u.message;
     const std::string fitted = font::fit(line, 16, 520);
     const int lw = font::width(fitted, 16);
     color(0, 0, 0, 160);
@@ -889,14 +911,15 @@ bool settingsWindow(SDL_Window* win) {
 }
 
 // Play: hand over to lpn-host in the install folder, the log to play.log, as launch.sh does.
-void play(SDL_Window* win, int argc, char** argv) {
+// win is null when Skip Launcher or --play plays before the window opens.
+void play(SDL_Window* win) {
     std::vector<std::string> args = {gHost, gGameDir, "--nids", gNids, "--data", "lpn-data"};
-    for (int i = 1; i < argc; ++i) args.push_back(argv[i]);
+    args.insert(args.end(), gHostArgs.begin(), gHostArgs.end());
     std::vector<char*> cargs;
     for (auto& a : args) cargs.push_back(a.data());
     cargs.push_back(nullptr);
-    SDL_DestroyRenderer(gRen);
-    SDL_DestroyWindow(win);
+    if (gRen) SDL_DestroyRenderer(gRen), gRen = nullptr;
+    if (win) SDL_DestroyWindow(win);
     SDL_Quit();
 #ifdef _WIN32
     // No exec on Windows: start lpn-host with its output in play.log, and leave.
@@ -935,6 +958,7 @@ void play(SDL_Window* win, int argc, char** argv) {
 
 // Check for updates, or apply the update a check found.
 void updateButton() {
+    if (underRecompLauncher()) return; // RecompLauncher updates the game
     const launcher::UpdateStatus u = launcher::updateStatus();
     if (u.state == launcher::UpdateState::Available) launcher::applyUpdate();
     else launcher::checkForUpdates(gInstall.string());
@@ -943,6 +967,24 @@ void updateButton() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // --launcher shows the launcher with Skip Launcher on; it is not passed on to lpn-host. A
+    // restart after an update keeps the launcher shown. --play and --game= (recomplauncher.json)
+    // are not passed on either.
+    bool showLauncher = false, playNow = false;
+    std::vector<char*> restartArgv{argv[0]};
+    static char kLauncherArg[] = "--launcher";
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], kLauncherArg)) showLauncher = true;
+        else if (!std::strcmp(argv[i], "--play")) playNow = true;
+        else if (!std::strncmp(argv[i], "--game=", 7))
+            gGameArg = fs::absolute(argv[i] + 7).lexically_normal().string(), restartArgv.push_back(argv[i]);
+        else gHostArgs.push_back(argv[i]), restartArgv.push_back(argv[i]);
+    }
+    restartArgv.push_back(kLauncherArg);
+    restartArgv.push_back(nullptr);
+#ifdef _WIN32
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000) showLauncher = true;
+#endif
     gExeDir = exeDir();
     gInstall = installDir();
     std::error_code ec;
@@ -955,6 +997,20 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "[launcher] install %s, game %s, host %s, nids %s\n", gInstall.string().c_str(),
                  gGameDir.empty() ? "(none)" : gGameDir.c_str(), gHost.empty() ? "(none)" : gHost.c_str(),
                  gNids.empty() ? "(none)" : gNids.c_str());
+    if (!gGameArg.empty() && gGameDir.empty())
+        std::fprintf(stderr, "[launcher] --game=%s has no eboot.bin\n", gGameArg.c_str());
+    // --play: straight into the game, without the window (when it can start; else the window says
+    // what is missing).
+    if (playNow && canPlay() && !gGameDir.empty()) play(nullptr);
+
+    // Skip Launcher: straight to the game, with the default game version, when it can start.
+    if (gS.skipLauncher && !showLauncher && !std::getenv("LPN_LAUNCHER_SCREENSHOT") && !std::getenv("LPN_LAUNCHER_UNPACK")) {
+        if (tryPlay()) {
+            std::fprintf(stderr, "[launcher] Skip Launcher is on: starting the game (--launcher shows the launcher)\n");
+            play(nullptr);
+        }
+        std::fprintf(stderr, "[launcher] Skip Launcher is on but the game cannot start: showing the launcher\n");
+    }
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "[launcher] SDL_Init failed: %s\n", SDL_GetError());
@@ -998,6 +1054,7 @@ int main(int argc, char** argv) {
             if (gGameDir.empty() && canPlay()) gNoGameDialog = true;
             return false;
         }
+        if (!gGameArg.empty()) return true; // the dump --game named
         gVersions = host::findGames(gInstall.string());
         if (gVersions.size() < 2) return true;
         screen = Versions, focus = 0;
@@ -1194,12 +1251,12 @@ int main(int argc, char** argv) {
             break;
         }
         SDL_RenderPresent(gRen);
-        if (start) play(win, argc, argv);
+        if (start) play(win);
         if (launcher::restartReady()) {
             SDL_DestroyRenderer(gRen);
             SDL_DestroyWindow(win);
             SDL_Quit();
-            launcher::restart(argc, argv);
+            launcher::restart(int(restartArgv.size()) - 1, restartArgv.data());
         }
     }
     // Stop an unpack so it does not leave a .part folder behind (the chooser is left to close).

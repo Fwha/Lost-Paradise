@@ -509,6 +509,43 @@ bool patchTitleMenuAtlas(uint8_t* d, size_t size) {
     return true;
 }
 
+// Issue #199: the game's script waits for the title (its step Ui_LoadTitleWait, 0xb431c0: its sound sheet, menu
+// scenes and background event), then starts it once (Ui_TitleStart). That (0xb43800) also needs title.usm
+// ready to play (0x811650), which that wait leaves out: with the video behind the rest the start
+// does nothing and is never tried again, leaving the title without its logo, menu and video. The
+// wait now includes the video.
+static uint8_t* gTitleEboot = nullptr; // set by patchTitleStart (gEboot: by patchTitleMenu)
+
+static uint32_t titleReady(uint8_t* title) {
+    using Ready = uint32_t (LPN_GUEST*)(uint8_t*);
+    using VideoReady = uint32_t (LPN_GUEST*)(uint32_t);
+    constexpr size_t kVtReady = 0x70, kVideoSlot = 0x430;
+    constexpr uint32_t kVideoReady = 0x811650;
+    if (!at<Ready>(at<uint8_t*>(title, 0), kVtReady)(title)) return 0;
+    if (reinterpret_cast<VideoReady>(gTitleEboot + kVideoReady)(at<uint32_t>(title, kVideoSlot))) return 1;
+    static bool logged = false; // the game's thread
+    if (!logged) std::fprintf(stderr, "[title] ready before its video: waiting for that too\n");
+    logged = true;
+    return 0;
+}
+
+bool patchTitleStart(Module& eboot) {
+    constexpr uint32_t kTitleReady = 0xb431c0, kVideoReady = 0x811650;
+    uint8_t* base = eboot.base();
+    static const uint8_t kVideo[] = {0x89, 0xf8, 0x83, 0xf8, 0xff, 0x74, 0x1a};
+    if (std::memcmp(base + kVideoReady, kVideo, sizeof(kVideo)) != 0) {
+        std::fprintf(stderr, "[title] unexpected eboot code at the video's state: start not patched\n");
+        return false;
+    }
+    // mov (%rdi), %rax; jmp *0x70(%rax), and the padding after it.
+    Hook hook = {kTitleReady,
+                 {0x48, 0x8b, 0x07, 0xff, 0x60, 0x70, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90},
+                 guestEntry<&titleReady>(), nullptr};
+    if (!installHooks(base, &hook, 1, "title")) return false;
+    gTitleEboot = base;
+    return true;
+}
+
 bool patchTitleMenu(Module& eboot) {
     if (const char* e = std::getenv("LPN_PC_SETTINGS"); e && std::strcmp(e, "0") == 0) return false;
     Hook hooks[] = {

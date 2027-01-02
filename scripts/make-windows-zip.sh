@@ -18,6 +18,8 @@ rm -rf "$BUILD/zip"
 mkdir -p "$DIR"
 cp "$BUILD/src/launcher/Lost Paradise.exe" "$BUILD/src/host/lpn-host.exe" aerolib.csv "$DIR/"
 cp packaging/windows/README.txt "$DIR/"
+# RecompLauncher reads its setup from beside the program.
+cp recomplauncher.json "$DIR/"
 # DLSS (NVIDIA Streamline, scripts/fetch-streamline.sh): its DLLs go beside lpn-host.exe, with
 # their licenses.
 if [ -f third_party/streamline/bin/sl.interposer.dll ]; then
