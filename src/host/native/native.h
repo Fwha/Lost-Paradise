@@ -11,6 +11,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -157,6 +159,31 @@ public:
     // everything it needs.
     virtual void record(std::function<void(VkCommandBuffer)> fn) = 0;
 };
+
+// The draws a pass leaves to the translated renderer. Each role's reasons are logged once as they
+// first come up, and counted: logFallbacks() tells the few that matter from the many that do not.
+class Declines {
+public:
+    // `shader` names a role's shader; at most `perRole` reasons are logged for each.
+    Declines(const char* pass, const char* (*shader)(int role), size_t perRole = 16);
+    bool note(int role, const char* why); // false, for a pass's draw() to return
+
+private:
+    friend void logFallbacks();
+    struct Role {
+        std::map<std::string, uint64_t, std::less<>> reasons; // -> draws since the last logFallbacks()
+    };
+    const char* const pass_;
+    const char* (*const shader_)(int);
+    const size_t perRole_;
+    std::mutex m_;
+    std::map<int, Role> roles_;
+};
+void countNativeDraw(); // any thread
+void countFrame();
+// A line with the draws a frame drawn natively and left to the translated renderer since the last
+// call, and the most frequent reasons. Nothing without native draws.
+void logFallbacks();
 
 class Pass {
 public:

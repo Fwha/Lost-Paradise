@@ -990,6 +990,7 @@ public:
             c->pages.clear();
             if (c->programCount > 20000) {
                 c->programs.clear();
+                c->programsNow.store(0, std::memory_order_relaxed);
                 for (auto& m : c->keyMemo) m.v = nullptr;
                 c->programCount = 0;
                 for (LastLaunch& l : c->last) l = LastLaunch{};
@@ -1434,6 +1435,7 @@ public:
         trace_ = false; // recorder threads read it (a traced frame is recorded here, in order)
         compareReport();
         for (native::Pass* np : native::passes()) np->frameEnd();
+        native::countFrame();
         passMap_.onFrameEnd(frame_, pendingCapture_); // F12: the next frame's pass map beside its trace
         nativeOn_ = displaySettings().nativeRenderer;
         // The engine prepass only where the native prepass draws (not with an upscaler: it reads the camera from these draws).
@@ -4060,9 +4062,11 @@ private:
 
   public:
     // For the [mem] lines: read without the locks, so a value can lag a little.
-    void memoryCounters(uint64_t& images, uint64_t& vramBuffers) const {
-        images = imageBytes_.load(std::memory_order_relaxed);
-        vramBuffers = vramBytes_.load(std::memory_order_relaxed);
+    void memoryCounters(MemoryCounters& c) const {
+        c.images = imageBytes_.load(std::memory_order_relaxed);
+        c.vramBuffers = vramBytes_.load(std::memory_order_relaxed);
+        c.imported = importedBytes_.load(std::memory_order_relaxed);
+        for (const auto& a : actx_) c.programs += a->programsNow.load(std::memory_order_relaxed);
     }
     int maxAnisotropy() {
         VkPhysicalDeviceFeatures f{};
@@ -5802,6 +5806,7 @@ void main() {
         if (wroteDepth) wrote.push_back(wroteDepth);
         nativeDrawn(nullptr, nullptr, &wrote); // the surfaces are marked above
         note.drawn = true;
+        native::countNativeDraw();
         return true;
     }
     // After a native pass recorded a draw: its writes and reads, for the barriers of the draws
@@ -8463,6 +8468,7 @@ void main() {
         const gcn::ReadMemory read = [this](uint64_t a, void* d, size_t n) { return pages.read(a, d, n); };
         std::unordered_map<std::string, ProgramVariants> programs;
         size_t programCount = 0;
+        std::atomic<size_t> programsNow{0}; // programCount, for the [mem] lines
         gcn::Program replayScratch; // its storage cycles through adopt() (no allocations per launch)
         std::vector<uint8_t> codeBytes;
         LastLaunch last[3]; // per stage
@@ -8787,6 +8793,7 @@ void main() {
         p.codeHash = hashCode(c, p.code);
         p.checkedSubmit = submit_;
         p.valid = p.codeHash != 0;
+        c.programsNow.store(c.programCount, std::memory_order_relaxed);
         ProfScope pl(c.prof, kProfShaderLookup);
         if (p.prog.launch.entry) {
             std::lock_guard lock(shadersMutex_); // the workers share the modules
@@ -8794,6 +8801,7 @@ void main() {
         } else {
             p.module = nullptr;
         }
+        gcn::dropCode(p.prog); // every worker keeps its own programs, and only replays them from here
         return p.prog.launch.entry ? &p : nullptr;
     }
 
@@ -11393,7 +11401,7 @@ int maxAnisotropy() { return gRenderer ? gRenderer->maxAnisotropy() : 16; }
 void memoryCounters(MemoryCounters& c) {
     c = {};
     c.analysisPages = gPageCacheBytes.load(std::memory_order_relaxed);
-    if (gRenderer) gRenderer->memoryCounters(c.images, c.vramBuffers);
+    if (gRenderer) gRenderer->memoryCounters(c);
 }
 
 void skipWarmup() {

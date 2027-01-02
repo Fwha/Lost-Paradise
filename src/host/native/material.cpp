@@ -5302,12 +5302,7 @@ private:
     }
     static inline const bool kCompareOn = std::getenv("LPN_NATIVE_COMPARE") != nullptr;
     static inline thread_local std::string info_;
-    bool decline(int role, const char* why) {
-        std::lock_guard lock(m_);
-        if (declined_[role].insert(why).second && declined_[role].size() <= 16)
-            std::fprintf(stderr, "[native] material: a %s draw left to the translated renderer (%s)\n", kVariants[role - 1].ps, why);
-        return false;
-    }
+    bool decline(int role, const char* why) { return declined_.note(role, why); }
 
     VkPipeline pipeline(Gpu& gpu, int role, const Draw& d) {
         const VkPipelineDepthStencilStateCreateInfo& z = d.depthStencil;
@@ -5436,7 +5431,7 @@ private:
     std::atomic<bool> logged_[kVariantCount + 1] = {};
     // Recorder threads draw concurrently: the pipelines and logs are guarded.
     std::mutex m_;
-    std::set<std::string> declined_[kVariantCount + 1];
+    Declines declined_{"material", [](int role) -> const char* { return kVariants[role - 1].ps; }, 16};
 };
 
 } // namespace

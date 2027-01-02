@@ -274,13 +274,7 @@ public:
     void frameEnd() override { drawn_ = 0; }
 
 private:
-    bool decline(int role, const char* why) {
-        std::lock_guard lock(m_);
-        if (declined_[role].insert(why).second) {
-            std::fprintf(stderr, "[native] aa: %s left to the translated renderer (%s)\n", kRoles[role].shader, why);
-        }
-        return false;
-    }
+    bool decline(int role, const char* why) { return declined_.note(role, why); }
 
     VkPipeline pipeline(Gpu& gpu, int role, VkFormat format, uint32_t mask, const Draw& d) {
         std::lock_guard lock(m_);
@@ -371,7 +365,7 @@ private:
     std::atomic<bool> logged_[4] = {};
     // Recorder threads draw concurrently: the pipelines and logs are guarded.
     std::mutex m_;
-    std::set<std::string> declined_[4];
+    Declines declined_{"aa", [](int role) -> const char* { return kRoles[role].shader; }, 16};
     uint32_t drawn_ = 0;
 };
 

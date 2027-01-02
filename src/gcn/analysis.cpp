@@ -1240,6 +1240,17 @@ bool formatInData(const Program& p, const BufferResource& b) {
     return it != p.code.end() && formatInData(it->second);
 }
 
+void dropCode(Program& p) {
+    if (p.codeDropped) return;
+    p.bufferFormatInData.resize(p.buffers.size());
+    for (size_t i = 0; i < p.buffers.size(); ++i) p.bufferFormatInData[i] = formatInData(p, p.buffers[i]);
+    p.codeDropped = true;
+    p.code.clear();
+    p.labels.clear();
+    p.calls.clear();
+    p.trace.shrink_to_fit(); // grown a step at a time
+}
+
 bool genericTranslation() {
     static const bool on = [] {
         const char* e = std::getenv("LPN_GENERIC_SHADERS"); // on unless "0"
@@ -1356,7 +1367,8 @@ bool adopt(Program& p, Program& r) {
     for (size_t i = 0; i < p.buffers.size(); ++i) {
         const BufferResource &x = p.buffers[i], &y = r.buffers[i];
         if (x.known != y.known) return false;
-        if (formatInData(p, x)) continue; // read from the draw data
+        // Read from the draw data (a replay keeps the buffers' order, so the flags stay good).
+        if (p.codeDropped ? p.bufferFormatInData[i] != 0 : formatInData(p, x)) continue;
         if (x.dfmt != y.dfmt || x.nfmt != y.nfmt || (x.sharp[3] & 0xFFF) != (y.sharp[3] & 0xFFF)) return false;
     }
     for (size_t i = 0; i < p.images.size(); ++i) {

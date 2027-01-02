@@ -1619,14 +1619,7 @@ private:
         return true;
     }
 
-    // Logs each reason once.
-    bool decline(int role, const char* why) {
-        std::lock_guard lock(m_);
-        if (declined_[role].insert(why).second && declined_[role].size() <= 16)
-            std::fprintf(stderr, "[native] prepass: a %s draw left to the translated renderer (%s)\n",
-                         roleName(role), why);
-        return false;
-    }
+    bool decline(int role, const char* why) { return declined_.note(role, why); }
 
     VkPipeline pipeline(Gpu& gpu, int role, const Draw& d) {
         std::lock_guard lock(m_);
@@ -1753,7 +1746,7 @@ private:
     std::atomic<bool> logged_[kRoleCount] = {};
     // Recorder threads draw concurrently: the pipelines and logs are guarded.
     std::mutex m_;
-    std::set<std::string> declined_[kRoleCount];
+    Declines declined_{"prepass", [](int role) -> const char* { return roleName(role); }, 16};
 };
 
 } // namespace
