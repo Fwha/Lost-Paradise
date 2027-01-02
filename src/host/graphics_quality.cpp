@@ -3,9 +3,12 @@
 #include "formats/par.h"
 #include "gcn/decoder.h"
 #include "host/display_settings.h"
+#include "host/guest_abi.h"
+#include "host/hooks.h"
 #include "host/kernel.h"
 #include "host/module.h"
 
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -97,6 +100,48 @@ bool patchDrawDistance(Module& eboot, int choice) {
     p[7] = choice == 0 ? 1 : 4; // the last ring the game streams in full detail (5: not listed)
     std::fprintf(stderr, "[graphics] draw distance: full-detail areas to ring %d (the game's: 2)\n", p[7]);
     return true;
+}
+
+namespace {
+
+// 0x4889c0 makes the instance (0xa596a0, into +0x18) of an area's animated model once its
+// resource (+0x10) has loaded (byte 0xa == 1). The resource (vtable 0x2308038) makes its model
+// (+0x148) in steps kept at +0x35f. Step 6 is "could not be made", but its ready check (0x474c60)
+// answers yes there too, so that the area does not wait forever, and the instance then reads the
+// missing model: the crash at 0xa59708 in issue #215. All else that uses the instance checks for
+// none, as after a failed file read, so none is made here. An area goes through this once: the
+// model stays out until the area is loaded again.
+constexpr uint32_t kMakeAreaModel = 0x4889c0;
+void (LPN_GUEST* gMakeAreaModel)(uint8_t*) = nullptr;
+std::atomic<int> gSkipsLogged{0};
+
+uint8_t* pointerAt(const uint8_t* p) {
+    uint8_t* v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+
+void makeAreaModel(uint8_t* self) {
+    const uint8_t* res = pointerAt(self + 0x10);
+    if (res && res[0xa] == 1 && !pointerAt(self + 0x18)) {
+        const uint8_t* model = pointerAt(res + 0x148);
+        if (!model || !pointerAt(model + 8)) {
+            if (gSkipsLogged.fetch_add(1) < 16)
+                std::fprintf(stderr, "[graphics] area model \"%.259s\" could not be made (step %d, %s): left out\n",
+                             reinterpret_cast<const char*>(res + 0x154), res[0x35f], model ? "no mesh" : "no model");
+            return;
+        }
+    }
+    gMakeAreaModel(self);
+}
+
+} // namespace
+
+bool guardAreaModels(Module& eboot) {
+    // push %rbp; mov %rsp,%rbp; push %r15; push %r14; push %rbx; sub $0x28,%rsp
+    const Hook hook{kMakeAreaModel, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x28},
+                    guestHook<&makeAreaModel>(), reinterpret_cast<void**>(&gMakeAreaModel)};
+    return installHooks(eboot.base(), &hook, 1, "graphics");
 }
 
 bool patchCrowdSize(Module& eboot, int size) {
