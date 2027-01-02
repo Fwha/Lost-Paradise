@@ -6,6 +6,7 @@
 #include "host/display_settings.h"
 #include "common/game_dir.h"
 #include "host/kernel.h"
+#include "host/load_exec.h"
 #include "host/profile.h"
 #include "host/save_menu.h"
 #include "host/videoout.h"
@@ -26,6 +27,7 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -40,6 +42,7 @@ namespace fs = std::filesystem;
 constexpr int32_t kUserId = 1;
 
 int32_t ok() { return 0; }
+int32_t npSignedOut() { return int32_t(0x80550006); } // SCE_NP_ERROR_SIGNED_OUT
 int32_t one() { return 1; }
 
 // --- UserService ----------------------------------------------------------------------
@@ -90,9 +93,24 @@ int32_t sceSystemServiceReceiveEvent(uint8_t* event) {
     return int32_t(0x80A10003); // NO_EVENT
 }
 int32_t sceSystemServiceGetDisplaySafeAreaInfo(float* ratio) { return *ratio = 1.0f, 0; }
-int32_t sceSystemServiceLoadExec(const char* path, char* const*) {
-    std::fprintf(stderr, "[system] game asked to restart into %s; exiting\n", path ? path : "(null)");
+// System settings (the minigames read them): English, cross confirms.
+int32_t sceSystemServiceParamGetInt(int32_t id, int32_t* value) {
+    if (!value) return int32_t(0x80A10003);
+    switch (id) {
+    case 1: *value = 1; break;    // LANG: English (US)
+    case 1000: *value = 1; break; // ENTER_BUTTON_ASSIGN: cross
+    default: *value = 0; break;   // date/time formats, time zone, summer time, parental level
+    }
+    return 0;
+}
+// The SEGA AGES minigames are executables of their own, and they load eboot.bin to go back:
+// lpn-host starts again on the one asked for (load_exec.h).
+int32_t sceSystemServiceLoadExec(const char* path, char* const* argv) {
+    std::vector<std::string> args;
+    for (size_t i = 0; argv && argv[i] && i < 64; ++i) args.emplace_back(argv[i]);
     printUnimplementedSummary();
+    if (path) loadExec(path, args);
+    std::fprintf(stderr, "[system] game asked to load %s; exiting\n", path ? path : "(null)");
     std::_Exit(0);
 }
 
@@ -236,6 +254,12 @@ int32_t scePadReadState(int32_t, PadData* d) {
                                                          std::chrono::steady_clock::now().time_since_epoch())
                                                          .count());
     return 0;
+}
+// The minigames read through scePadRead: the latest state as the one entry.
+int32_t scePadRead(int32_t handle, PadData* d, int32_t num) {
+    if (!d || num < 1) return int32_t(0x80920001); // SCE_PAD_ERROR_INVALID_ARG
+    scePadReadState(handle, d);
+    return 1;
 }
 struct PadControllerInformation {
     float touchPadPixelDensity;
@@ -532,6 +556,67 @@ int32_t scePlayGoGetToDoList(int32_t, void*, uint32_t, uint32_t* n) { return *n 
 int32_t scePlayGoGetEta(int32_t, const void*, uint32_t, int64_t* eta) { return *eta = 0, 0; }
 int32_t scePlayGoGetInstallSpeed(int32_t, int32_t* speed) { return *speed = 2, 0; }
 
+// --- Ngs2 (the SEGA AGES minigames' mixer): silent for now ------------------------------
+// Systems, racks and voices get handles of their own; rendering gives silence and no voice
+// reports playing, so the minigames run without their sound.
+
+struct Ngs2Object {
+    uint32_t kind; // 1 system, 2 rack, 3 voice
+    uint32_t index;
+};
+std::mutex gNgs2Mutex;
+std::map<uint64_t, std::unique_ptr<Ngs2Object>> gNgs2Voices; // rack handle << 16 | index
+
+void* newNgs2(uint32_t kind, uint32_t index) { return new Ngs2Object{kind, index}; }
+int32_t sceNgs2SystemCreateWithAllocator(const void*, const void*, void** out) {
+    static std::once_flag logged;
+    std::call_once(logged, [] { std::fprintf(stderr, "[ngs2] mixer not implemented: no sound in this executable\n"); });
+    if (!out) return int32_t(0x804A0002);
+    *out = newNgs2(1, 0);
+    return 0;
+}
+int32_t sceNgs2RackCreateWithAllocator(void*, uint32_t rackId, const void*, const void*, void** out) {
+    if (!out) return int32_t(0x804A0002);
+    *out = newNgs2(2, rackId);
+    return 0;
+}
+int32_t sceNgs2RackGetVoiceHandle(void* rack, uint32_t index, void** out) {
+    if (!rack || !out) return int32_t(0x804A0002);
+    std::lock_guard lock(gNgs2Mutex);
+    auto& v = gNgs2Voices[(reinterpret_cast<uint64_t>(rack) << 16) | (index & 0xffff)];
+    if (!v) v.reset(new Ngs2Object{3, index});
+    *out = v.get();
+    return 0;
+}
+// SceNgs2ContextBufferInfo: the buffer the allocator gave, for the game to free (none was taken).
+int32_t ngs2Destroy(void* handle, void* bufferInfo) {
+    if (bufferInfo) std::memset(bufferInfo, 0, 64);
+    if (!handle) return 0;
+    std::lock_guard lock(gNgs2Mutex);
+    for (auto it = gNgs2Voices.begin(); it != gNgs2Voices.end();)
+        it = (it->first >> 16) == reinterpret_cast<uint64_t>(handle) ? gNgs2Voices.erase(it) : std::next(it);
+    delete static_cast<Ngs2Object*>(handle);
+    return 0;
+}
+int32_t sceNgs2SystemDestroy(void* h, void* info) { return ngs2Destroy(h, info); }
+int32_t sceNgs2RackDestroy(void* h, void* info) { return ngs2Destroy(h, info); }
+struct Ngs2RenderBufferInfo {
+    void* buffer;
+    size_t size;
+    uint32_t waveformType, channels;
+};
+int32_t sceNgs2SystemRender(void*, const Ngs2RenderBufferInfo* infos, uint32_t n) {
+    for (uint32_t i = 0; infos && i < n; ++i)
+        if (infos[i].buffer) std::memset(infos[i].buffer, 0, infos[i].size);
+    return 0;
+}
+int32_t sceNgs2VoiceGetStateFlags(void*, uint32_t* flags) { return *flags = 0, 0; }
+// SceNgs2WaveformInfo: the parsed format, zeroed (an empty waveform).
+int32_t sceNgs2ParseWaveformData(const void*, size_t, void* info) {
+    if (info) std::memset(info, 0, 0xa8); // the format, sizes and first blocks: no larger than the struct
+    return 0;
+}
+
 // --- Live streaming -------------------------------------------------------------------
 
 int32_t sceGameLiveStreamingGetCurrentStatus(uint8_t* status) {
@@ -553,6 +638,13 @@ uint64_t unixMicros() {
     return uint64_t(duration_cast<microseconds>(system_clock::now().time_since_epoch()).count());
 }
 int32_t sceRtcGetCurrentNetworkTick(uint64_t* tick) { return *tick = kUnixEpochTicks + unixMicros(), 0; }
+int32_t sceRtcGetCurrentTick(uint64_t* tick) { return *tick = kUnixEpochTicks + unixMicros(), 0; }
+// FILETIME: 100 ns units since 1601-01-01.
+constexpr uint64_t kFileTimeEpochTicks = 50491123200ull * 1000000ull;
+int32_t sceRtcGetWin32FileTime(const uint64_t* tick, uint64_t* fileTime) {
+    return *fileTime = *tick >= kFileTimeEpochTicks ? (*tick - kFileTimeEpochTicks) * 10 : 0, 0;
+}
+int32_t sceRtcSetWin32FileTime(uint64_t* tick, uint64_t fileTime) { return *tick = kFileTimeEpochTicks + fileTime / 10, 0; }
 int32_t sceRtcGetTick(const RtcDateTime* d, uint64_t* tick) {
     std::tm t{};
     t.tm_year = d->year - 1900, t.tm_mon = d->month - 1, t.tm_mday = d->day;
@@ -930,6 +1022,8 @@ void registerServicesHle() {
     HLE(ss, sceSystemServiceReceiveEvent);
     HLE(ss, sceSystemServiceGetDisplaySafeAreaInfo);
     HLE(ss, sceSystemServiceLoadExec);
+    HLE(ss, sceSystemServiceParamGetInt);
+    regs(ss, {"sceSystemServicePowerTick"}, zero);
     regs(ss, {"sceSystemServiceHideSplashScreen"}, zero);
 
     const char* ac = "libSceAppContent";
@@ -946,6 +1040,7 @@ void registerServicesHle() {
     const char* pad = "libScePad";
     HLE(pad, scePadOpen);
     HLE(pad, scePadReadState);
+    HLE(pad, scePadRead);
     HLE(pad, scePadGetControllerInformation);
     regs(pad,
          {"scePadInit", "scePadClose", "scePadResetLightBar", "scePadSetLightBar", "scePadSetVibration",
@@ -1009,6 +1104,13 @@ void registerServicesHle() {
     regs("libSceNpWebApi", {"sceNpWebApiTerminate"}, zero);
     regs("libSceRudp", {"sceRudpInit", "sceRudpEnd", "sceRudpEnableInternalIOThread"}, zero);
     regs("libSceNpManager", {"sceNpSetNpTitleId"}, zero);
+    // The minigames' online rankings: signed out, so they skip them.
+    regs("libSceNpManager", {"sceNpGetAccountIdA"}, guestEntry<&npSignedOut>());
+    regs("libSceNpScore", {"sceNpScoreCreateNpTitleCtxA", "sceNpScoreCreateRequest"}, guestEntry<&npSignedOut>());
+    regs("libSceScreenShot", {"sceScreenShotSetParam", "sceScreenShotSetOverlayImageWithOrigin"}, zero);
+    regs("libSceAudioOut", {"sceAudioOutSetVolume"}, zero);
+    regs("libSceMsgDialog", {"sceMsgDialogClose", "sceMsgDialogProgressBarSetMsg", "sceMsgDialogProgressBarSetValue"}, zero);
+    regs("libSceErrorDialog", {"sceErrorDialogClose"}, zero);
     regs("libSceRemoteplay", {"sceRemoteplayInitialize", "sceRemoteplayTerminate"}, zero);
     regs("libSceSharePlay", {"sceSharePlayInitialize", "sceSharePlayTerminate", "sceSharePlaySetProhibition"}, zero);
     regs("libSceScreenShot", {"sceScreenShotEnable", "sceScreenShotDisable", "sceScreenShotSetOverlayImage"}, zero);
@@ -1023,8 +1125,22 @@ void registerServicesHle() {
           "sceGameLiveStreamingGetProgramInfo"},
          zero);
 
+    const char* ngs2 = "libSceNgs2";
+    HLE(ngs2, sceNgs2SystemCreateWithAllocator);
+    HLE(ngs2, sceNgs2RackCreateWithAllocator);
+    HLE(ngs2, sceNgs2RackGetVoiceHandle);
+    HLE(ngs2, sceNgs2SystemDestroy);
+    HLE(ngs2, sceNgs2RackDestroy);
+    HLE(ngs2, sceNgs2SystemRender);
+    HLE(ngs2, sceNgs2VoiceGetStateFlags);
+    HLE(ngs2, sceNgs2ParseWaveformData);
+    regs(ngs2, {"sceNgs2RackLock", "sceNgs2RackUnlock", "sceNgs2VoiceControl"}, zero);
+
     const char* rtc = "libSceRtc";
     HLE(rtc, sceRtcGetCurrentNetworkTick);
+    HLE(rtc, sceRtcGetCurrentTick);
+    HLE(rtc, sceRtcGetWin32FileTime);
+    HLE(rtc, sceRtcSetWin32FileTime);
     HLE(rtc, sceRtcGetTick);
     HLE(rtc, sceRtcSetTick);
     HLE(rtc, sceRtcConvertUtcToLocalTime);

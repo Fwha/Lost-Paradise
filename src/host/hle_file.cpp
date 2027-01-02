@@ -18,6 +18,9 @@
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#ifndef _WIN32
+#include <strings.h>
+#endif
 #include <map>
 #include <mutex>
 #include <string>
@@ -29,6 +32,36 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// The console's /app0 ignores case (the SEGA AGES minigame opens its ROM in upper case, the
+// file is lower case): a missing path is looked up again component by component, ignoring
+// case. Windows needs none of this.
+std::string matchCase(const std::string& root, const std::string& rel) {
+#ifdef _WIN32
+    return root + rel;
+#else
+    std::error_code ec;
+    if (rel.empty() || fs::exists(root + rel, ec)) return root + rel;
+    fs::path at(root);
+    for (const fs::path& part : fs::path(rel).relative_path()) {
+        fs::path next = at / part;
+        if (!fs::exists(next, ec)) {
+            const std::string want = part.string();
+            bool found = false;
+            for (const auto& e : fs::directory_iterator(at, ec)) {
+                const std::string name = e.path().filename().string();
+                if (name.size() == want.size() && strcasecmp(name.c_str(), want.c_str()) == 0) {
+                    next = e.path(), found = true;
+                    break;
+                }
+            }
+            if (!found) return root + rel; // a new file, or really missing
+        }
+        at = next;
+    }
+    return at.string();
+#endif
+}
+
 std::string hostPath(const char* guest) {
     const std::string p = guest ? guest : "";
     auto mount = [&](const char* prefix, const std::string& root) -> std::string {
@@ -39,7 +72,7 @@ std::string hostPath(const char* guest) {
     const Process& pr = process();
     if (auto h = mount("/app0", pr.gameDir); !h.empty()) {
         if (std::string m = modFile(p.substr(5)); !m.empty()) return graphicsFile(buttonIconFile(m));
-        return graphicsFile(buttonIconFile(h));
+        return graphicsFile(buttonIconFile(matchCase(pr.gameDir, p.substr(5))));
     }
     if (!pr.saveDir.empty())
         if (auto h = mount("/savedata0", pr.saveDir); !h.empty()) return h;

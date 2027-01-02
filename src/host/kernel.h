@@ -11,7 +11,10 @@ namespace host {
 class Module;
 
 struct Process {
+    // The game's eboot.bin, which the eboot-specific code patches and reads: nullptr while
+    // another executable of the game runs instead (--exec, a SEGA AGES minigame: load_exec.h).
     Module* eboot = nullptr;
+    Module* main = nullptr; // the executable running: the eboot, or the --exec one
     std::string gameDir; // /app0
     std::string dataDir; // host folder for /download0, /savedata0, /temp0
     std::string titleId; // the dump's (e.g. CUSA12776): saves go in <dataDir>/savedata/<titleId>

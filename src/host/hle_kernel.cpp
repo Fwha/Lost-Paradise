@@ -97,7 +97,7 @@ int64_t read_(int fd, void* buf, size_t n) {
 }
 
 void* sceKernelGetProcParam() {
-    const Module* m = process().eboot;
+    const Module* m = process().main;
     const auto* seg = m->elf().findSegment(ps4elf::PT_SCE_PROCPARAM);
     return seg ? m->base() + seg->vaddr : nullptr;
 }

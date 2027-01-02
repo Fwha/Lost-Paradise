@@ -5,6 +5,7 @@
 // so objects are created on first use.
 #include "host/guest_abi.h"
 #include "host/hle.h"
+#include "host/stall_report.h"
 #include "host/kernel.h"
 #include "host/tls.h"
 
@@ -18,6 +19,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -74,6 +76,7 @@ void* threadStart(void* p) {
     auto* t = static_cast<Thread*>(p);
     tSelf = t;
     createGuestTls();
+    registerGuestThread(t->name.c_str());
     pthread_setname_np(pthread_self(), t->name.substr(0, 15).c_str());
     runGuest(t);
     return t->result;
@@ -123,7 +126,7 @@ int32_t scePthreadCreate(Thread** out, Attr** attr, void* (LPN_GUEST* entry)(voi
         delete t;
         return sceErrorFromHost(e);
     }
-    std::fprintf(stderr, "[thread] created \"%s\"\n", t->name.c_str());
+    std::fprintf(stderr, "[thread] created \"%s\" (stack %llu KiB)\n", t->name.c_str(), (unsigned long long)(t->attr.stackSize >> 10));
     *out = t;
     return 0;
 }
@@ -169,6 +172,9 @@ struct MutexAttr {
 struct Mutex {
     pthread_mutex_t m;
     std::string name;
+    // How many times it is locked. Only the holder changes it, so no atomic read-modify-write.
+    std::atomic<int32_t> held{0};
+    void addHeld(int32_t n) { held.store(held.load(std::memory_order_relaxed) + n, std::memory_order_relaxed); }
 };
 
 Mutex* newMutex(const MutexAttr* a, const char* name) {
@@ -213,7 +219,11 @@ int32_t scePthreadMutexInit(Mutex** slot, MutexAttr** attr, const char* name) {
     return 0;
 }
 int32_t scePthreadMutexDestroy(Mutex** slot) {
-    if (!slot || !*slot) return sceError(ps4errno::kEINVAL);
+    if (!slot || uintptr_t(*slot) <= 16) return sceError(ps4errno::kEINVAL);
+    // As on the PS4, a locked mutex is not destroyed. The SEGA AGES arcade games rely on it: their
+    // sound streams copy the handle, lock it, destroy the copy and unlock it at the end. Freeing
+    // it there corrupted the heap (issue #207). winpthreads does not check this itself.
+    if ((*slot)->held.load(std::memory_order_relaxed) > 0) return sceError(ps4errno::kEBUSY);
     pthread_mutex_destroy(&(*slot)->m);
     delete *slot;
     *slot = nullptr;
@@ -222,17 +232,28 @@ int32_t scePthreadMutexDestroy(Mutex** slot) {
 int32_t scePthreadMutexLock(Mutex** slot) {
     Mutex* m = getMutex(slot);
     if (!m) return sceError(ps4errno::kEINVAL);
-    if (pthread_mutex_trylock(&m->m) == 0) return 0;
+    if (pthread_mutex_trylock(&m->m) == 0) return m->addHeld(1), 0;
     WaitLog w{"mutex lock", -1, __builtin_frame_address(0)};
-    return ret(pthread_mutex_lock(&m->m));
+    const int e = pthread_mutex_lock(&m->m);
+    if (!e) m->addHeld(1);
+    return ret(e);
 }
 int32_t scePthreadMutexTrylock(Mutex** slot) {
     Mutex* m = getMutex(slot);
-    return m ? ret(pthread_mutex_trylock(&m->m)) : sceError(ps4errno::kEINVAL);
+    if (!m) return sceError(ps4errno::kEINVAL);
+    const int e = pthread_mutex_trylock(&m->m);
+    if (!e) m->addHeld(1);
+    return ret(e);
 }
 int32_t scePthreadMutexUnlock(Mutex** slot) {
     Mutex* m = getMutex(slot);
-    return m ? ret(pthread_mutex_unlock(&m->m)) : sceError(ps4errno::kEINVAL);
+    if (!m) return sceError(ps4errno::kEINVAL);
+    // Counted down while still held: once unlocked, another thread may lock or destroy it.
+    const bool counted = m->held.load(std::memory_order_relaxed) > 0;
+    if (counted) m->addHeld(-1);
+    const int e = pthread_mutex_unlock(&m->m);
+    if (e && counted) m->addHeld(1); // not this thread's to unlock
+    return ret(e);
 }
 
 // --- condition variables --------------------------------------------------------------
@@ -278,7 +299,11 @@ int32_t scePthreadCondDestroy(Cond** slot) {
 }
 int32_t scePthreadCondWait(Cond** c, Mutex** m) {
     WaitLog w{"cond wait", -1, __builtin_frame_address(0)};
-    return ret(pthread_cond_wait(&getCond(c)->c, &getMutex(m)->m));
+    Mutex* mx = getMutex(m);
+    mx->addHeld(-1); // the wait unlocks it
+    const int e = pthread_cond_wait(&getCond(c)->c, &mx->m);
+    mx->addHeld(1);
+    return ret(e);
 }
 int32_t scePthreadCondTimedwait(Cond** c, Mutex** m, uint32_t usec) {
     WaitLog w{"cond timedwait", usec, __builtin_frame_address(0)};
@@ -287,7 +312,11 @@ int32_t scePthreadCondTimedwait(Cond** c, Mutex** m, uint32_t usec) {
     ts.tv_sec += usec / 1000000;
     ts.tv_nsec += long(usec % 1000000) * 1000;
     if (ts.tv_nsec >= 1000000000) ts.tv_sec++, ts.tv_nsec -= 1000000000;
-    return ret(pthread_cond_timedwait(&getCond(c)->c, &getMutex(m)->m, &ts));
+    Mutex* mx = getMutex(m);
+    mx->addHeld(-1); // the wait unlocks it
+    const int e = pthread_cond_timedwait(&getCond(c)->c, &mx->m, &ts);
+    mx->addHeld(1);
+    return ret(e);
 }
 int32_t scePthreadCondSignal(Cond** c) { return ret(pthread_cond_signal(&getCond(c)->c)); }
 int32_t scePthreadCondBroadcast(Cond** c) { return ret(pthread_cond_broadcast(&getCond(c)->c)); }
@@ -359,20 +388,48 @@ int32_t scePthreadOnce(int32_t* once, void (LPN_GUEST* fn)()) {
 
 // --- semaphores -----------------------------------------------------------------------
 
+// Deleted semaphores and event flags are not freed: a thread that just signalled one may still
+// be inside its mutex or condition variable when the waiter wakes and deletes it (the minigames
+// delete each read's "AioReadDoneFlag" as soon as their wait returns), and freeing it then
+// corrupted the heap on Windows (issue #207). They are kept for reuse once a second has passed.
+template <class T>
+struct Graveyard {
+    std::mutex m;
+    std::deque<std::pair<std::chrono::steady_clock::time_point, T*>> dead;
+    void bury(T* o) {
+        std::lock_guard lock(m);
+        dead.push_back({std::chrono::steady_clock::now(), o});
+    }
+    T* reuse() {
+        std::lock_guard lock(m);
+        if (dead.empty() || std::chrono::steady_clock::now() - dead.front().first < std::chrono::seconds(1)) return nullptr;
+        T* o = dead.front().second;
+        dead.pop_front();
+        return o;
+    }
+};
+
 struct Sema {
     std::mutex m;
     std::condition_variable cv;
-    int32_t count, max;
+    int32_t count = 0, max = 0;
     std::string name;
 };
+Graveyard<Sema> gDeadSemas;
 
 int32_t sceKernelCreateSema(Sema** out, const char* name, uint32_t, int32_t init, int32_t max, const void*) {
     if (!out || init < 0 || max <= 0 || init > max) return sceError(ps4errno::kEINVAL);
-    *out = new Sema{{}, {}, init, max, name ? name : ""};
+    Sema* s = gDeadSemas.reuse();
+    if (!s) s = new Sema;
+    {
+        std::lock_guard lock(s->m);
+        s->count = init, s->max = max, s->name = name ? name : "";
+    }
+    *out = s;
     return 0;
 }
 int32_t sceKernelDeleteSema(Sema* s) {
-    delete s;
+    if (s) gDeadSemas.bury(s);
     return 0;
 }
 int32_t sceKernelWaitSema(Sema* s, int32_t need, uint32_t* timeoutUs) {
@@ -405,8 +462,101 @@ int32_t sceKernelSignalSema(Sema* s, int32_t n) {
         std::lock_guard lock(s->m);
         if (s->count + n > s->max) return sceError(ps4errno::kEINVAL);
         s->count += n;
+        s->cv.notify_all();
     }
-    s->cv.notify_all();
+    return 0;
+}
+
+// --- event flags (the SEGA AGES minigames sync their threads with them) -----------------
+
+struct EventFlag {
+    std::mutex m;
+    std::condition_variable cv;
+    uint64_t bits = 0;
+    bool single = true; // SCE_KERNEL_EVF_ATTR_SINGLE: one waiter at a time
+    int waiters = 0;
+    std::string name;
+};
+Graveyard<EventFlag> gDeadEventFlags;
+
+constexpr uint32_t kEvfWaitAnd = 0x01, kEvfWaitOr = 0x02, kEvfClearAll = 0x10, kEvfClearPat = 0x20;
+
+int32_t sceKernelCreateEventFlag(EventFlag** out, const char* name, uint32_t attr, uint64_t init, const void*) {
+    if (!out) return sceError(ps4errno::kEINVAL);
+    EventFlag* f = gDeadEventFlags.reuse();
+    if (!f) f = new EventFlag;
+    {
+        std::lock_guard lock(f->m);
+        f->bits = init, f->single = (attr & 0x20) == 0, f->waiters = 0, f->name = name ? name : "";
+    }
+    *out = f;
+    return 0;
+}
+int32_t sceKernelDeleteEventFlag(EventFlag* f) {
+    if (f) gDeadEventFlags.bury(f);
+    return 0;
+}
+int32_t sceKernelSetEventFlag(EventFlag* f, uint64_t bits) {
+    if (!f) return sceError(ps4errno::kESRCH);
+    {
+        std::lock_guard lock(f->m);
+        f->bits |= bits;
+        f->cv.notify_all();
+    }
+    return 0;
+}
+int32_t sceKernelClearEventFlag(EventFlag* f, uint64_t keep) {
+    if (!f) return sceError(ps4errno::kESRCH);
+    std::lock_guard lock(f->m);
+    f->bits &= keep;
+    return 0;
+}
+// Whether bits satisfy the wait; if so, store the result and clear as asked (lock held).
+bool takeEventFlag(EventFlag* f, uint64_t want, uint32_t mode, uint64_t* result) {
+    const bool met = (mode & kEvfWaitAnd) ? (f->bits & want) == want : (f->bits & want) != 0;
+    if (!met) return false;
+    if (result) *result = f->bits;
+    if (mode & kEvfClearAll) f->bits = 0;
+    else if (mode & kEvfClearPat) f->bits &= ~want;
+    return true;
+}
+bool validEventFlagMode(uint64_t want, uint32_t mode) {
+    const uint32_t wait = mode & (kEvfWaitAnd | kEvfWaitOr);
+    return want && (wait == kEvfWaitAnd || wait == kEvfWaitOr) && (mode & (kEvfClearAll | kEvfClearPat)) != (kEvfClearAll | kEvfClearPat);
+}
+int32_t sceKernelPollEventFlag(EventFlag* f, uint64_t want, uint32_t mode, uint64_t* result) {
+    if (!f) return sceError(ps4errno::kESRCH);
+    if (!validEventFlagMode(want, mode)) return sceError(ps4errno::kEINVAL);
+    std::lock_guard lock(f->m);
+    if (f->single && f->waiters) return sceError(ps4errno::kEPERM);
+    if (!takeEventFlag(f, want, mode, result)) {
+        if (result) *result = f->bits;
+        return sceError(ps4errno::kEBUSY);
+    }
+    return 0;
+}
+int32_t sceKernelWaitEventFlag(EventFlag* f, uint64_t want, uint32_t mode, uint64_t* result, uint32_t* timeoutUs) {
+    if (!f) return sceError(ps4errno::kESRCH);
+    if (!validEventFlagMode(want, mode)) return sceError(ps4errno::kEINVAL);
+    WaitLog w{"event flag wait", timeoutUs ? int64_t(*timeoutUs) : -1, __builtin_frame_address(0)};
+    std::unique_lock lock(f->m);
+    if (f->single && f->waiters) return sceError(ps4errno::kEPERM);
+    ++f->waiters;
+    auto ready = [&] { return takeEventFlag(f, want, mode, result); };
+    bool ok = true;
+    if (timeoutUs) {
+        const auto start = std::chrono::steady_clock::now();
+        ok = f->cv.wait_for(lock, std::chrono::microseconds(*timeoutUs), ready);
+        const auto used = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
+        *timeoutUs = ok ? uint32_t(std::max<int64_t>(0, int64_t(*timeoutUs) - used.count())) : 0;
+    } else {
+        f->cv.wait(lock, ready);
+    }
+    --f->waiters;
+    if (!ok) {
+        if (result) *result = f->bits;
+        return sceError(ps4errno::kETIMEDOUT);
+    }
     return 0;
 }
 
@@ -474,6 +624,12 @@ void registerPthreadHle() {
     HLE(k, sceKernelWaitSema);
     HLE(k, sceKernelPollSema);
     HLE(k, sceKernelSignalSema);
+    HLE(k, sceKernelCreateEventFlag);
+    HLE(k, sceKernelDeleteEventFlag);
+    HLE(k, sceKernelSetEventFlag);
+    HLE(k, sceKernelClearEventFlag);
+    HLE(k, sceKernelPollEventFlag);
+    HLE(k, sceKernelWaitEventFlag);
 }
 
 } // namespace host

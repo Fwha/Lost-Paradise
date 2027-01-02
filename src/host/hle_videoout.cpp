@@ -397,6 +397,25 @@ int32_t sceVideoOutAddFlipEvent(EventQueue* q, int32_t handle, void* udata) {
     return 0;
 }
 
+int32_t sceVideoOutAddVblankEvent(EventQueue* q, int32_t handle, void* udata) {
+    if (handle != kHandle) return kErrInvalidHandle;
+    if (!q) return sceError(ps4errno::kEBADF);
+    q->add(kEventVblank, kFilterVideoOut, udata);
+    return 0;
+}
+
+int32_t sceVideoOutDeleteVblankEvent(EventQueue* q, int32_t) {
+    if (q) q->remove(kEventVblank, kFilterVideoOut);
+    return 0;
+}
+
+// SceVideoOutDeviceCapabilityInfo: one word of flags (stereo, HDR), none here.
+int32_t sceVideoOutGetDeviceCapabilityInfo_(int32_t handle, uint64_t* info) {
+    if (handle != kHandle) return kErrInvalidHandle;
+    if (info) *info = 0;
+    return 0;
+}
+
 int32_t sceVideoOutDeleteFlipEvent(EventQueue* q, int32_t) {
     if (q) q->remove(kEventFlip, kFilterVideoOut);
     return 0;
@@ -493,6 +512,9 @@ void registerVideoOutHle() {
     HLE(v, sceVideoOutSetFlipRate);
     HLE(v, sceVideoOutAddFlipEvent);
     HLE(v, sceVideoOutDeleteFlipEvent);
+    HLE(v, sceVideoOutAddVblankEvent);
+    HLE(v, sceVideoOutDeleteVblankEvent);
+    HLE(v, sceVideoOutGetDeviceCapabilityInfo_);
     HLE(v, sceVideoOutSubmitFlip);
     HLE(v, sceVideoOutGetFlipStatus);
     HLE(v, sceVideoOutIsFlipPending);

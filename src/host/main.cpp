@@ -18,6 +18,7 @@
 #include "host/hle.h"
 #include "host/kernel.h"
 #include "host/linker.h"
+#include "host/load_exec.h"
 #include "host/module.h"
 #include "host/native/engine_capture.h"
 #include "host/native/shader_names.h"
@@ -27,6 +28,7 @@
 #include "host/gpu/renderer.h"
 #include "host/gpu/upscale.h"
 #include "host/videoout.h"
+#include "host/stall_report.h"
 #include "host/window.h"
 
 #include <algorithm>
@@ -72,15 +74,13 @@ int usage() {
                  "  --trace-hle N  log each system call's first use, and its first use after frame N\n"
                  "  --strict       stop at the first call to an unimplemented import\n"
                  "  --log-limit N  log the first N calls to each unimplemented import (default 3)\n"
-                 "  --list-unimplemented  print every import still bound to a logging stub\n");
+                 "  --list-unimplemented  print every import still bound to a logging stub\n"
+                 "  --exec PATH    run another executable of the game, an /app0 path (what the game's\n"
+                 "                 sceSystemServiceLoadExec asks for), instead of eboot.bin\n"
+                 "  --exec-arg A   an argument for it (repeatable)\n");
     return 2;
 }
 
-struct EntryParams {
-    int argc;
-    uint32_t pad;
-    const char* argv[3];
-};
 
 void onGuestExit() { std::fprintf(stderr, "[host] guest exit handler called\n"); }
 
@@ -107,12 +107,15 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "[host] cannot commit the main thread's stack: error %lu\n", GetLastError());
     }
 #endif
+    host::rememberCommandLine(argc, argv);
     host::profile::avoidRecorderCore(); // inherited by every thread started from here
     host::profile::start();
     host::mem_report::start();
     std::string gameDir, nidPath, dataDir = "lpn-data", modsDir = host::kModsFolder;
     bool listUnimplemented = false, headless = false, gpu = true, computeOnly = false;
     double fpsCap = -1; // -1: the F11 menu's
+    std::string execPath;              // --exec: empty for eboot.bin
+    std::vector<std::string> execArgs; // --exec-arg
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--nids") && i + 1 < argc) nidPath = argv[++i];
         else if (!std::strcmp(argv[i], "--data") && i + 1 < argc) dataDir = argv[++i];
@@ -144,6 +147,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--list-unimplemented")) listUnimplemented = true;
         else if (!std::strcmp(argv[i], "--log-limit") && i + 1 < argc)
             host::hleOptions().logLimitPerImport = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--exec") && i + 1 < argc) execPath = argv[++i];
+        else if (!std::strcmp(argv[i], "--exec-arg") && i + 1 < argc) execArgs.push_back(argv[++i]);
         else if (argv[i][0] != '-' && gameDir.empty()) gameDir = argv[i];
         else return usage();
     }
@@ -178,9 +183,26 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // The eboot comes first: it gets TLS module id 1, as on the console.
+    // --exec: another executable of the game (a SEGA AGES minigame), whose code the eboot's
+    // patches below know nothing of. Going back to /app0/eboot.bin is the game itself again.
+    std::string mainRel = "eboot.bin"; // in the game folder
+    if (!execPath.empty()) {
+        if (execPath.rfind("/app0/", 0) != 0) {
+            std::fprintf(stderr, "error: --exec %s is not in /app0\n", execPath.c_str());
+            return 1;
+        }
+        mainRel = fs::path(execPath.substr(6)).lexically_normal().generic_string();
+        if (mainRel.empty() || mainRel.rfind("..", 0) == 0) {
+            std::fprintf(stderr, "error: --exec %s is outside the game folder\n", execPath.c_str());
+            return 1;
+        }
+    }
+    const bool isGame = mainRel == "eboot.bin";
+    if (!isGame) std::fprintf(stderr, "[host] running %s instead of eboot.bin\n", execPath.c_str());
+
+    // The executable comes first: it gets TLS module id 1, as on the console.
     std::vector<std::unique_ptr<host::Module>> owned;
-    std::vector<fs::path> paths{fs::path(gameDir) / "eboot.bin"};
+    std::vector<fs::path> paths{fs::path(gameDir) / mainRel};
     for (const char* prx : {"libc.prx", "libSceFios2.prx"}) {
         const fs::path p = fs::path(gameDir) / "sce_module" / prx;
         if (fs::exists(p)) paths.push_back(p);
@@ -198,7 +220,8 @@ int main(int argc, char** argv) {
     std::vector<host::Module*> modules;
     for (auto& m : owned) modules.push_back(m.get());
 
-    host::process().eboot = modules[0];
+    host::process().main = modules[0];
+    host::process().eboot = isGame ? modules[0] : nullptr;
 #ifndef LPN_VERSION
 #define LPN_VERSION "dev"
 #endif
@@ -218,26 +241,29 @@ int main(int argc, char** argv) {
     // game starts, the window mode before the window opens. --fps-cap wins over the menu's cap.
     host::loadDisplaySettings();
     host::setFpsCap(fpsCap >= 0 ? fpsCap : host::displaySettings().fps);
-    if (host::prepareFrameClock(*modules[0])) host::setFrameClock(int(fpsCap >= 0 ? fpsCap : host::displaySettings().fps));
-    host::patchInputHistory(*modules[0]);
-    host::patchTitleStart(*modules[0]);
-    if (host::patchTitleMenu(*modules[0])) host::patchPauseMenu(*modules[0]);
-    {
-        uint32_t w, h; // with the Aspect Ratio's width
-        host::renderSize(host::displaySettings(), &w, &h);
-        // An upscaler below Native draws the scene smaller (one this build has).
-        const host::DisplaySettings& ds = host::displaySettings();
-        const double upscale = host::render::upscale::builtIn(ds.upscaler) ? host::upscaleRatio(ds) : 1.0;
-        // Render Scale: only without an upscaler (one this build has), which sets the scene's size itself.
-        const double gameScale = upscale > 1.0 || host::render::upscale::builtIn(ds.upscaler) ? 1.0 : 100.0 / ds.renderScale;
-        host::patchRenderResolution(*modules[0], w, h, upscale, gameScale);
+    // The eboot's own code: patched only when it is the eboot that runs.
+    if (isGame) {
+        if (host::prepareFrameClock(*modules[0])) host::setFrameClock(int(fpsCap >= 0 ? fpsCap : host::displaySettings().fps));
+        host::patchInputHistory(*modules[0]);
+        host::patchTitleStart(*modules[0]);
+        if (host::patchTitleMenu(*modules[0])) host::patchPauseMenu(*modules[0]);
+        {
+            uint32_t w, h; // with the Aspect Ratio's width
+            host::renderSize(host::displaySettings(), &w, &h);
+            // An upscaler below Native draws the scene smaller (one this build has).
+            const host::DisplaySettings& ds = host::displaySettings();
+            const double upscale = host::render::upscale::builtIn(ds.upscaler) ? host::upscaleRatio(ds) : 1.0;
+            // Render Scale: only without an upscaler (one this build has), which sets the scene's size itself.
+            const double gameScale = upscale > 1.0 || host::render::upscale::builtIn(ds.upscaler) ? 1.0 : 100.0 / ds.renderScale;
+            host::patchRenderResolution(*modules[0], w, h, upscale, gameScale);
+        }
+        host::patchShadowMaps(*modules[0], host::kShadowMapSizes[int(host::displaySettings().shadowQuality)]);
+        host::patchDrawDistance(*modules[0], int(host::displaySettings().drawDistance));
+        host::patchCrowdLod(*modules[0], host::kLodScales[std::clamp(host::displaySettings().lodScale, 0, host::kLodScaleChoices - 1)]);
+        host::patchCrowdSize(*modules[0], host::kCrowdSizes[int(host::displaySettings().geometryQuality)]);
+        host::patchDrawSites(*modules[0]);
+        host::native::installEngineCapture(*modules[0]);
     }
-    host::patchShadowMaps(*modules[0], host::kShadowMapSizes[int(host::displaySettings().shadowQuality)]);
-    host::patchDrawDistance(*modules[0], int(host::displaySettings().drawDistance));
-    host::patchCrowdLod(*modules[0], host::kLodScales[std::clamp(host::displaySettings().lodScale, 0, host::kLodScaleChoices - 1)]);
-    host::patchCrowdSize(*modules[0], host::kCrowdSizes[int(host::displaySettings().geometryQuality)]);
-    host::patchDrawSites(*modules[0]);
-    host::native::installEngineCapture(*modules[0]);
 
     const host::ThreadPointerSlot tpSlot = host::guestThreadPointerSlot();
     for (auto* m : modules) {
@@ -270,10 +296,13 @@ int main(int argc, char** argv) {
     if (headless) host::setAudioEnabled(false);
     host::startPresenter(headless);
     // The game's shader names, which the native renderer finds its passes by (host/native).
-    if (gpu) host::native::indexShaderNames(host::process().gameDir);
+    if (gpu && isGame) host::native::indexShaderNames(host::process().gameDir);
     host::mem_report::now("before the renderer");
     if (gpu) host::render::startRenderer(computeOnly);
     std::atexit(host::printUnimplementedSummary);
+    host::registerGuestThread("main");
+    // A minigame that shows nothing (issue #207): log where its threads are.
+    if (!isGame) host::startStallReport(8);
 
     // Start the bundled libraries the way the PS4 loader does: module_start(0, nullptr).
     for (size_t i = 1; i < modules.size(); ++i) {
@@ -285,9 +314,17 @@ int main(int argc, char** argv) {
 
     std::fprintf(stderr, "[host] entering eboot at %s+0x%llx\n", modules[0]->name().c_str(),
                  (unsigned long long)(modules[0]->entry() - uint64_t(modules[0]->base())));
-    static EntryParams params{1, 0, {"eboot.bin", nullptr, nullptr}};
-    auto entry = reinterpret_cast<void (LPN_GUEST*)(EntryParams*, void (LPN_GUEST*)())>(modules[0]->entry());
-    entry(&params, reinterpret_cast<void (LPN_GUEST*)()>(host::guestEntry<&onGuestExit>()));
+    // The entry's argument: argc (8 bytes with padding), then argv, null-terminated.
+    static std::vector<std::string> guestArgv;
+    guestArgv.push_back(isGame ? "eboot.bin" : execPath);
+    guestArgv.insert(guestArgv.end(), execArgs.begin(), execArgs.end());
+    static std::vector<uint64_t> params;
+    params.push_back(guestArgv.size());
+    for (const std::string& a : guestArgv) params.push_back(reinterpret_cast<uint64_t>(a.c_str()));
+    params.push_back(0);
+    params.push_back(0);
+    auto entry = reinterpret_cast<void (LPN_GUEST*)(void*, void (LPN_GUEST*)())>(modules[0]->entry());
+    entry(params.data(), reinterpret_cast<void (LPN_GUEST*)()>(host::guestEntry<&onGuestExit>()));
     std::fprintf(stderr, "[host] eboot entry returned\n");
     return 0;
 }
